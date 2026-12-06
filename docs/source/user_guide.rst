@@ -708,6 +708,39 @@ forecasts. ``compute_levels`` defaults to the constructor's setting. Any derived
 ``pop`` or ``yoy`` point forecasts are growth rates of the selected level-quantile
 path, not quantiles of the marginal growth distribution.
 
+Real-time densities from out-of-sample errors
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Add marginal densities to a ``DensityForecastData`` object from its point-forecast
+errors. At each vintage, only forecasts made before that vintage and outturns
+observable by it are used. The returned ``TestResult`` reports per-horizon error
+counts, bias, scale, window endpoints and status; inspect it for horizons skipped
+because they have too few observations or zero spread. This estimates uncertainty,
+not calibration.
+
+.. code-block:: python
+
+   oos_diagnostics = fe.add_density_from_oos_errors(
+       density_data,
+       variables=["cpisa", "gdpkp"],
+       sources=["mpr", "baseline ar(p) model"],
+       metric="yoy",
+       k=12,
+       window=40,
+   )
+   oos_diagnostics.to_df().head()
+   fe.plot_oos_uncertainty(oos_diagnostics, variable="cpisa", horizons=[0, 4, 8])
+
+``k=None`` uses ``data.default_k``. ``window=None`` uses an expanding sample;
+a finite window counts forecast rounds per series (40 quarterly or 120 monthly
+rounds is approximately ten years). Defaults are normal densities, RMSE spread,
+OLS estimation and the point-forecast centre. SUR estimation requires a finite
+window, normal densities and RMSE; incomplete triangles or non-positive variance
+fall back to OLS. The empirical option uses symmetric quantiles of absolute errors
+and requires OLS with the point centre. A horizon needs at least 20 errors by
+default. These are marginal densities only, not joint paths or path coverage;
+fat-tailed distributions are future work.
+
 Sampling densities
 ~~~~~~~~~~~~~~~~~~
 

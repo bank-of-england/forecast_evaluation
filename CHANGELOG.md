@@ -9,6 +9,7 @@
 - CRPS, quantile-weighted CRPS and sharpness analysis, with PIT, CRPS and sharpness plots through `TestResult.plot()`.
 - `plot_density_vintage()` options: `k=12` and keyword-only `convert_to_percentage` for growth metrics.
 - Density summaries, top-level API exports including `create_sample_density_forecasts()`, a worked notebook, dashboard example and methodology documentation.
+- Real-time marginal densities from observable out-of-sample forecast errors, with per-horizon diagnostics and uncertainty plots.
 
 ### Adjustments
 - Aligned density constructors and validation with `ForecastData`; supplied density metrics remain unchanged, with point conversion explicit.

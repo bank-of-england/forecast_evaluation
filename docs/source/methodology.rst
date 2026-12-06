@@ -238,6 +238,30 @@ Density forecasts are evaluated as continuous distributions constructed from the
 
 For loading densities, converting to point forecasts, sampling and running the evaluation functions, see :ref:`density-forecasts` in the user guide.
 
+Real-time densities from forecast errors
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The OOS-error method estimates a marginal distribution for each forecast at vintage
+:math:`V` using only errors from forecasts made before :math:`V` and outturns
+published by :math:`V`. The selected outturn maturity :math:`k` is capped by the
+information then observable, so later releases cannot enter the estimate. A finite
+window counts recent forecast rounds per series; an expanding window uses all
+eligible rounds. For each horizon, the default normal density is centred on the
+point forecast and uses the root mean squared error of the observable errors as its
+scale. OLS estimates horizons separately. The optional SUR estimator uses the
+complete recent error staircase and falls back to OLS when that structure or a
+positive variance is unavailable. An empirical option instead uses symmetric
+quantiles of absolute errors. Horizons below the minimum error count, or with zero
+spread, are skipped and reported in the returned diagnostics.
+
+SUR requires a finite window, RMSE scale and a normal distribution. The empirical
+option requires OLS estimation and point centring.
+
+These estimates describe marginal uncertainty only: they do not model dependence
+across dates or variables and cannot be used to assess joint path coverage. The
+normal and empirical options do not guarantee calibrated probabilities; fat-tailed
+distributions remain future work.
+
 Fitting
 ^^^^^^^
 
