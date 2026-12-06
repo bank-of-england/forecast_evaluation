@@ -16,6 +16,7 @@ from .forecast import plot_nowcasts, plot_vintage
 from .forecast_errors import plot_forecast_error_density, plot_forecast_errors, plot_forecast_errors_by_horizon
 from .hedgehog import plot_hedgehog
 from .intra_period import plot_intra_period_accuracy, plot_intra_period_bias
+from .oos_uncertainty import plot_oos_uncertainty
 from .outturn_revisions import plot_outturn_revisions, plot_outturns
 from .radar import plot_radar
 from .revisions_predictability import plot_average_revision_by_period
@@ -52,5 +53,6 @@ __all__ = [
     "plot_errors_across_time",
     "plot_outturn_revisions",
     "plot_outturns",
+    "plot_oos_uncertainty",
     "plot_radar",
 ]
