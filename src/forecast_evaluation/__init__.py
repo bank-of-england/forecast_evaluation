@@ -18,7 +18,7 @@ from .data import (
     create_sample_outturns,
 )
 from .data.utils import filter_fer_variables
-from .density import ForecastDistributions
+from .density import ForecastDistributions, add_density_from_oos_errors
 from .tests import (
     bias_analysis,
     blanchard_leigh_horizon_analysis,
@@ -63,6 +63,7 @@ from .visualisations import (
     plot_intra_period_accuracy,
     plot_intra_period_bias,
     plot_nowcasts,
+    plot_oos_uncertainty,
     plot_outturn_revisions,
     plot_outturns,
     plot_pit_ecdf,
@@ -109,6 +110,7 @@ __all__ = [
     "strong_efficiency_analysis",
     "weak_efficiency_analysis",
     # Density evaluation functions
+    "add_density_from_oos_errors",
     "build_density_eval_table",
     "compute_pit",
     "knuppel_test",
@@ -133,6 +135,7 @@ __all__ = [
     "plot_intra_period_bias",
     "plot_outturn_revisions",
     "plot_outturns",
+    "plot_oos_uncertainty",
     "plot_radar",
     "plot_rolling_bias",
     "plot_rolling_correlation",

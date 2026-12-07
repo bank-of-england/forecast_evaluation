@@ -742,6 +742,53 @@ class DensityForecastData(ForecastData):
             return_plot=return_plot,
         )
 
+    def add_density_from_oos_errors(
+        self,
+        *,
+        variables: Optional[Union[str, list[str]]] = None,
+        sources: Optional[Union[str, list[str]]] = None,
+        metric: Literal["levels", "pop", "yoy"] = "levels",
+        frequency: Optional[Union[str, list[str]]] = None,
+        k: Optional[int] = None,
+        window: Optional[int] = None,
+        min_observations: int = 20,
+        scale: Literal["rmse", "mae"] = "rmse",
+        estimator: Literal["ols", "sur"] = "ols",
+        distribution: Literal["normal", "empirical"] = "normal",
+        centre: Literal["point", "bias_corrected"] = "point",
+        quantiles: Optional[Iterable[float]] = None,
+        exclude: Optional[Callable[[pd.DataFrame], pd.DataFrame]] = None,
+        source_suffix: str = " oos",
+    ):
+        """Add real-time densities around the point forecasts, with spreads from past forecast errors.
+
+        See :func:`forecast_evaluation.density.oos_errors.add_density_from_oos_errors` for the parameters.
+
+        Returns
+        -------
+        TestResult
+            Per (series, vintage, horizon) diagnostics: n_errors, bias, sigma, window bounds and status.
+        """
+        from forecast_evaluation.density.oos_errors import add_density_from_oos_errors
+
+        return add_density_from_oos_errors(
+            self,
+            variables=variables,
+            sources=sources,
+            metric=metric,
+            frequency=frequency,
+            k=k,
+            window=window,
+            min_observations=min_observations,
+            scale=scale,
+            estimator=estimator,
+            distribution=distribution,
+            centre=centre,
+            quantiles=quantiles,
+            exclude=exclude,
+            source_suffix=source_suffix,
+        )
+
 
 def _describe_quantile_grid(levels: Iterable[float]) -> str:
     """Describe one quantile grid compactly, e.g. ``0.01-0.99 step 0.02 (n=50)``.
