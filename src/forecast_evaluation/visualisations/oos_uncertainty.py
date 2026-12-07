@@ -101,9 +101,11 @@ def plot_oos_uncertainty(
             series = series.sort_values("vintage_date")
             if "source" in panel.columns:
                 source, unique_id = series_key
-                display_id = f"{source} / {clean_unique_id(unique_id)}"
+                readable_id = clean_unique_id(unique_id)
+                display_id = readable_id if source == readable_id else f"{source} / {readable_id}"
             else:
-                display_id = clean_unique_id(series_key)
+                (unique_id,) = series_key
+                display_id = clean_unique_id(unique_id)
             ax.plot(series["vintage_date"], series["sigma"], marker="o", label=display_id)
         ax.set_title(f"Forecast Horizon = {horizon}")
         ax.set_xlabel("Vintage date")
