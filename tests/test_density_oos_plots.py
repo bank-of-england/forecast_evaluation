@@ -73,6 +73,30 @@ def test_plot_oos_uncertainty_excludes_skipped_but_keeps_fallback():
     assert all(1.0 not in values for values in series.values())
 
 
+def test_plot_oos_uncertainty_labels_source_once_when_it_matches_cleaned_unique_id():
+    diagnostics = _diagnostics().loc[lambda df: (df["source"] == "main") & (df["horizon"] == 1)]
+    diagnostics = diagnostics.assign(unique_id="main + + ")
+
+    _, axes = fe.plot_oos_uncertainty(diagnostics, variable="cpi", horizons=1, return_plot=True)
+
+    assert [line.get_label() for line in axes.lines] == ["main"]
+
+
+def test_plot_oos_uncertainty_labels_source_and_id_when_they_differ():
+    _, axes = fe.plot_oos_uncertainty(_diagnostics(), variable="cpi", horizons=1, sources="main", return_plot=True)
+
+    assert [line.get_label() for line in axes.lines] == ["main / model"]
+
+
+def test_plot_oos_uncertainty_labels_cleaned_id_without_source_column():
+    diagnostics = _diagnostics().loc[lambda df: df["source"] == "main"].drop(columns="source")
+    diagnostics = diagnostics.assign(unique_id="model + ")
+
+    _, axes = fe.plot_oos_uncertainty(diagnostics, variable="cpi", horizons=1, return_plot=True)
+
+    assert [line.get_label() for line in axes.lines] == ["model"]
+
+
 def test_plot_oos_uncertainty_requires_source_column_when_filtering_sources():
     diagnostics = _diagnostics().drop(columns="source")
 
