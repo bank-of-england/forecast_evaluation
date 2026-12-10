@@ -713,10 +713,12 @@ Real-time densities from out-of-sample errors
 
 Add marginal densities to a ``DensityForecastData`` object from its point-forecast
 errors. At each vintage, only forecasts made before that vintage and outturns
-observable by it are used. The returned ``TestResult`` reports per-horizon error
-counts, bias, scale, window endpoints and status; inspect it for horizons skipped
-because they have too few observations or zero spread. This estimates uncertainty,
-not calibration.
+observable by it are used. If more than one release falls in the selected
+outturn maturity, only the latest release available at the forecast vintage
+contributes one error per issued forecast and target. The returned
+``TestResult`` reports per-horizon counts of distinct finite errors, bias, scale,
+window endpoints and status; inspect it for horizons skipped because they have
+too few observations or zero spread. This estimates uncertainty, not calibration.
 
 .. code-block:: python
 
@@ -727,19 +729,33 @@ not calibration.
        metric="yoy",
        k=12,
        window=40,
+       require_outturn_vintages=True,
+       include_support=True,
    )
    oos_diagnostics.to_df().head()
    fe.plot_oos_uncertainty(oos_diagnostics, variable="cpisa", horizons=[0, 4, 8])
 
 ``k=None`` uses ``data.default_k``. ``window=None`` uses an expanding sample;
 a finite window counts forecast rounds per series (40 quarterly or 120 monthly
-rounds is approximately ten years). Defaults are normal densities, RMSE spread,
+rounds is approximately ten years). OLS uses the issued forecast calendar,
+including rounds with no matching outturn; SUR uses rounds with observable
+errors. Defaults are normal densities, RMSE spread,
 OLS estimation and the point-forecast centre. SUR estimation requires a finite
 window, normal densities and RMSE; incomplete triangles or non-positive variance
 fall back to OLS. The empirical option uses symmetric quantiles of absolute errors
 and requires OLS with the point centre. A horizon needs at least 20 errors by
 default. These are marginal densities only, not joint paths or path coverage;
 fat-tailed distributions are future work.
+
+With ``include_support=True``, the diagnostics also show the number of release
+rows in the selected maturity (``n_release_rows``), rows not used because that
+forecast already had a selected release (``n_repeated_release_rows``), and
+non-finite errors after release selection (``n_nonfinite_errors``). For SUR,
+these counts precede its recent-error and staircase selection. None of
+these counts estimates the number of statistically independent errors.
+Set ``require_outturn_vintages=True`` when actual publication dates are
+required. Without that option, undated data still use the existing approximate
+target-date cutoff with a warning.
 
 Sampling densities
 ~~~~~~~~~~~~~~~~~~

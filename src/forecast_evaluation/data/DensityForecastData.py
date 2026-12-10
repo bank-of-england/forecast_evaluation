@@ -759,6 +759,8 @@ class DensityForecastData(ForecastData):
         quantiles: Optional[Iterable[float]] = None,
         exclude: Optional[Callable[[pd.DataFrame], pd.DataFrame]] = None,
         source_suffix: str = " oos",
+        require_outturn_vintages: bool = False,
+        include_support: bool = False,
     ):
         """Add real-time densities around the point forecasts, with spreads from past forecast errors.
 
@@ -787,6 +789,8 @@ class DensityForecastData(ForecastData):
             quantiles=quantiles,
             exclude=exclude,
             source_suffix=source_suffix,
+            require_outturn_vintages=require_outturn_vintages,
+            include_support=include_support,
         )
 
 

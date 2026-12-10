@@ -1,7 +1,8 @@
 """Real-time densities from out-of-sample point forecast errors.
 
 At each vintage V only errors observable at V are used: forecasts made before V whose outturns were
-published by V. The truth for each target then follows point evaluation exactly, via ``filter_k``.
+published by V. Its selected maturity follows the point-evaluation fallback rule. Within that
+maturity only the latest observable release supplies the error for each forecast.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ import pandas as pd
 from scipy.linalg import cho_factor, cho_solve
 
 from forecast_evaluation.density.fitting import ForecastDistributions
-from forecast_evaluation.utils import filter_k
 
 _SERIES_KEYS = ["source", "unique_id", "variable", "metric", "frequency"]
 
@@ -33,55 +33,66 @@ def _resolve_k(k: int | None, data: Any) -> int:
     return int(k)
 
 
-def _observable_errors(
+def _forecast_error_keys(df: pd.DataFrame) -> list[str]:
+    return ["vintage_date_forecast", "date", *[c for c in _SERIES_KEYS if c in df.columns]]
+
+
+def _select_one_release_per_forecast(errors: pd.DataFrame) -> pd.DataFrame:
+    """Keep the latest eligible outturn release for each issued forecast."""
+    keys = _forecast_error_keys(errors)
+    if not errors.duplicated(keys).any():
+        return errors
+
+    release = errors["vintage_date_outturn"]
+    latest = errors.groupby(keys, sort=False, dropna=False)["vintage_date_outturn"].transform("max")
+    # When the data have no real-time vintages, the same identity still counts
+    # once. Do not silently choose between conflicting records at one timestamp.
+    errors = errors.loc[release.eq(latest) | (release.isna() & latest.isna())].drop_duplicates()
+    if errors.duplicated(keys).any():
+        raise ValueError("Conflicting matched rows for the same forecast and outturn release.")
+    return errors
+
+
+def _observable_release_rows(
     df: pd.DataFrame,
     vintage: pd.Timestamp | str,
     *,
     k: int,
     window: int | None = None,
     exclude: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
+    forecast_rounds: pd.DatetimeIndex | None = None,
 ) -> pd.DataFrame:
-    """Select the forecast errors observable at ``vintage``, one row per (forecast round, target, series).
+    """Matched releases observable at V in each historical forecast's selected maturity.
 
-    Rows are cut to ``vintage_date_forecast < vintage`` and ``vintage_date_outturn <= vintage`` before
-    ``filter_k``, so its fallback (largest available k at or below ``k``) never looks beyond
-    ``vintage``. Without outturn vintages the cut uses ``date < vintage`` instead and warns.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Matched table in the shape of ``ForecastData.df``.
-    vintage : pd.Timestamp or str
-        Real-time vintage V.
-    k : int
-        Outturn maturity, as in ``filter_k`` with ``fill_k=True``.
-    window : int, optional
-        Number of most recent forecast rounds before ``vintage`` kept per series, counted on the
-        calendar of forecast rounds before the outturn cut and ``exclude`` (quarterly: 40 rounds =
-        10 years; monthly: 120). Unlike ``rolling_analysis``, rounds are counted per series rather
-        than globally. Longer horizons have fewer observable errors than ``window``. ``None`` is
-        expanding.
-    exclude : callable, optional
-        DataFrame filter applied after the cut, e.g. ``covid_filter``.
-
-    Returns
-    -------
-    pd.DataFrame
-        Selected rows with all original columns and a fresh index.
+    The optional sorted forecast calendar represents one series. The rolling
+    boundary must not depend on whether a target eventually has an outturn.
     """
     if window is not None and (not _is_int(window) or window <= 0):
         raise ValueError(f"window must be a positive integer or None, got {window!r}.")
     vintage = pd.Timestamp(vintage)
 
     out = df[df["vintage_date_forecast"] < vintage]
+    no_vintages = "latest_vintage" in out.columns and not out.empty and out["latest_vintage"].isna().all()
+
+    if exclude is not None and not no_vintages and not out.empty and "latest_vintage" in out.columns:
+        # Do not give the callback the all-time latest release, or redefine
+        # it as the latest associated with a forecast surviving the window.
+        # Compute target-level availability before filtering the training rows.
+        by_target = ["date", *[c for c in _SERIES_KEYS if c in out.columns]]
+        visible = out["vintage_date_outturn"].where(out["vintage_date_outturn"] <= vintage)
+        latest = out.assign(_visible_release=visible).groupby(by_target, sort=False, dropna=False)
+        out = out.assign(latest_vintage=latest["_visible_release"].transform("max"))
 
     if window is not None and not out.empty:
-        series = [c for c in _SERIES_KEYS if c in out.columns]
-        recency = out.groupby(series, dropna=False)["vintage_date_forecast"].rank(method="dense", ascending=False)
-        out = out[recency <= window]
+        if forecast_rounds is None:
+            series = [c for c in _SERIES_KEYS if c in out.columns]
+            recency = out.groupby(series, dropna=False)["vintage_date_forecast"].rank(method="dense", ascending=False)
+            out = out[recency <= window]
+        else:
+            prior = forecast_rounds[forecast_rounds < vintage]
+            out = out[out["vintage_date_forecast"].isin(prior[-window:])]
 
-    no_vintages = "latest_vintage" in out.columns and not out.empty and out["latest_vintage"].isna().all()
-    if no_vintages:
+    if no_vintages and not out.empty:
         warnings.warn(
             "No outturn vintages available, so the real-time cut is approximate: it keeps targets with a "
             "target date before the vintage (the latest outturn may not have been published by then), and "
@@ -96,7 +107,31 @@ def _observable_errors(
     if exclude is not None:
         out = exclude(out)
 
-    return filter_k(out, k).reset_index(drop=True)
+    if no_vintages or out.empty:
+        return out
+
+    # Match filter_k's fallback rule independently for each forecast, even when
+    # the caller's exclusion removed different releases for different origins.
+    keys = _forecast_error_keys(out)
+    m = out["k"]
+    grouped = out.assign(_lower_maturity=m.where(m <= k), _upper_maturity=m.where(m > k)).groupby(
+        keys, sort=False, dropna=False
+    )
+    selected = grouped["_lower_maturity"].transform("max").fillna(grouped["_upper_maturity"].transform("min"))
+    return out.loc[m.eq(selected)]
+
+
+def _observable_errors(
+    df: pd.DataFrame,
+    vintage: pd.Timestamp | str,
+    *,
+    k: int,
+    window: int | None = None,
+    exclude: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
+) -> pd.DataFrame:
+    """Return a single selected outturn release for each observable error."""
+    rows = _observable_release_rows(df, vintage, k=k, window=window, exclude=exclude)
+    return _select_one_release_per_forecast(rows).reset_index(drop=True)
 
 
 _SPREAD_COLUMNS = ["horizon", "n_errors", "bias", "sigma", "sigma_centred"]
@@ -104,8 +139,8 @@ _OFFSET_COLUMNS = ["horizon", "quantile", "offset", "n_errors"]
 
 
 def _with_horizon(errors: pd.DataFrame) -> pd.DataFrame:
-    """Drop missing errors and add ``horizon`` = ``target_minus_vintage`` as an int, as point evaluation does."""
-    errors = errors.dropna(subset=["forecast_error"])
+    """Keep finite errors and add the integer horizon used in point evaluation."""
+    errors = errors.loc[np.isfinite(errors["forecast_error"].to_numpy(dtype=float, na_value=np.nan))]
     return errors.assign(horizon=errors["target_minus_vintage"].astype(int))
 
 
@@ -116,7 +151,7 @@ def _ols_spread(errors: pd.DataFrame, *, scale: str) -> pd.DataFrame:
     ----------
     errors : pd.DataFrame
         Errors for one series, with ``target_minus_vintage`` and ``forecast_error`` (outturn - forecast).
-        Rows with a missing error are dropped.
+        Rows with non-finite errors are dropped.
     scale : {"rmse", "mae"}
         ``"rmse"``: sigma = sqrt(mean e^2). ``"mae"``: sigma = mean|e| * sqrt(pi/2), the normal
         sigma implied by the mean absolute error. ``sigma_centred`` applies the same rule around the bias.
@@ -211,7 +246,7 @@ def _sur_spread(errors: pd.DataFrame, *, n_rounds: int) -> pd.DataFrame:
     ----------
     errors : pd.DataFrame
         Errors for one series, with ``vintage_date_forecast``, ``date``, ``target_minus_vintage`` and
-        ``forecast_error``. Rows with a missing error are dropped.
+        ``forecast_error``. Rows with non-finite errors are dropped.
     n_rounds : int
         Number of recent forecast rounds R.
 
@@ -248,8 +283,8 @@ def _abs_quantile_offsets(errors: pd.DataFrame, quantiles: Any) -> pd.DataFrame:
     Parameters
     ----------
     errors : pd.DataFrame
-        Errors for one series, with ``target_minus_vintage`` and ``forecast_error``. Rows with a missing
-        error are dropped.
+        Errors for one series, with ``target_minus_vintage`` and ``forecast_error``. Rows with non-finite
+        errors are dropped.
     quantiles : array-like
         Quantile levels in (0, 1).
 
@@ -272,6 +307,7 @@ def _abs_quantile_offsets(errors: pd.DataFrame, quantiles: Any) -> pd.DataFrame:
 _FORECAST_KEYS = ["unique_id", "variable", "metric", "frequency"]
 _ESTIMATE_KEYS = [*_FORECAST_KEYS, "vintage_date", "horizon"]
 _ESTIMATE_COLUMNS = ["n_errors", "bias", "sigma", "sigma_centred", "status", "window_start", "window_end"]
+_SUPPORT_COLUMNS = ["n_release_rows", "n_repeated_release_rows", "n_nonfinite_errors"]
 _DIAGNOSTIC_COLUMNS = [*_ESTIMATE_KEYS, "n_errors", "bias", "sigma", "window_start", "window_end", "status"]
 
 
@@ -342,6 +378,24 @@ def _check_options(
         raise ValueError("distribution='empirical' requires estimator='ols' and centre='point'.")
 
 
+def _release_support(candidates: pd.DataFrame, selected: pd.DataFrame, valid: pd.DataFrame) -> pd.DataFrame:
+    """Account for every selected-maturity release, independent of any estimator trimming."""
+
+    def count(frame: pd.DataFrame) -> pd.Series:
+        return frame.groupby(frame["target_minus_vintage"].astype(int)).size().rename_axis("horizon")
+
+    n_rows = count(candidates)
+    n_selected = count(selected).reindex(n_rows.index, fill_value=0)
+    n_valid = count(valid).reindex(n_rows.index, fill_value=0)
+    return pd.DataFrame(
+        {
+            "n_release_rows": n_rows,
+            "n_repeated_release_rows": n_rows - n_selected,
+            "n_nonfinite_errors": n_selected - n_valid,
+        }
+    ).reset_index()
+
+
 def _estimates_at_vintage(
     series_errors: pd.DataFrame,
     vintage: pd.Timestamp,
@@ -353,15 +407,25 @@ def _estimates_at_vintage(
     estimator: str,
     distribution: str,
     levels: np.ndarray,
+    forecast_rounds: pd.DatetimeIndex | None,
+    include_support: bool,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     """Per-horizon spread (and, for ``"empirical"``, quantile offsets) from the errors observable at ``vintage``."""
     # SUR picks its own most recent ``window`` rounds among those with observable errors.
-    errors = _observable_errors(
-        series_errors, vintage, k=k, window=None if estimator == "sur" else window, exclude=exclude
+    candidates = _observable_release_rows(
+        series_errors,
+        vintage,
+        k=k,
+        window=None if estimator == "sur" else window,
+        exclude=exclude,
+        forecast_rounds=forecast_rounds,
     )
-    errors = _with_horizon(errors)
+    selected = _select_one_release_per_forecast(candidates)
+    errors = _with_horizon(selected)
+    support = _release_support(candidates, selected, errors) if include_support else None
     if errors.empty:
-        return pd.DataFrame(columns=["horizon", *_ESTIMATE_COLUMNS]), None
+        empty = pd.DataFrame(columns=["horizon", *_ESTIMATE_COLUMNS])
+        return (empty if support is None else empty.merge(support, on="horizon", how="outer")), None
 
     if estimator == "sur":
         rounds = np.sort(errors["vintage_date_forecast"].unique())[-window:]
@@ -375,6 +439,8 @@ def _estimates_at_vintage(
     offsets = None
     if distribution == "empirical":
         offsets = _abs_quantile_offsets(errors, levels)[["horizon", "quantile", "offset"]]
+    if support is not None:
+        spread = spread.merge(support, on="horizon", how="outer")
     return spread, offsets
 
 
@@ -395,16 +461,20 @@ def add_density_from_oos_errors(
     quantiles: Any = None,
     exclude: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     source_suffix: str = " oos",
+    require_outturn_vintages: bool = False,
+    include_support: bool = False,
 ) -> Any:
     """Add real-time densities around stored point forecasts, with spreads from past forecast errors.
 
     For each series (source and extra ids, variable, metric, frequency) and each forecast vintage V, only
     errors observable at V are used: forecasts made before V (``vintage_date_forecast < V``) whose outturns
-    were published by V (``vintage_date_outturn <= V``). The truth for each target then follows point
-    evaluation exactly: ``filter_k(k)`` runs after this real-time cut, so its fallback to the most mature
-    outturn available never looks beyond V. A spread is estimated per horizon, keyed on
-    ``target_minus_vintage`` as in point evaluation, and mapped to quantiles around every point forecast of
-    vintage V with that horizon. Densities are stored under each row's own ``forecast_horizon``.
+    were published by V (``vintage_date_outturn <= V``). After this cutoff, use the greatest observable
+    maturity no higher than ``k``, or the earliest later maturity if none is available, as in point
+    evaluation. Within that maturity, only the latest eligible release contributes one error per
+    issued forecast and target. A non-finite selected error does not contribute to the spread. A spread
+    is estimated per horizon, keyed on ``target_minus_vintage`` as in point evaluation. It is mapped
+    to quantiles around every point forecast of vintage V with that horizon. Densities are stored
+    under each row's own ``forecast_horizon``.
 
     Densities are marginal: nothing is implied about the joint path across horizons or about path coverage.
 
@@ -424,11 +494,13 @@ def add_density_from_oos_errors(
         published at V). None uses ``data.default_k``.
     window : int, optional
         Number of most recent forecast rounds before V whose errors are used, counted per series (quarterly:
-        40 rounds = 10 years; monthly: 120 rounds = 10 years). For OLS, rounds are counted before the outturn
-        cut, so the longest horizons get fewer errors; for SUR, among rounds with observable errors.
+        40 rounds = 10 years; monthly: 120 rounds = 10 years). For OLS, count rounds on the issued
+        forecast calendar, even if a forecast never has an outturn. Longer horizons may have fewer
+        errors. For SUR, count rounds among those with observable errors.
         None is expanding. Required for ``estimator="sur"``.
     min_observations : int, default 20
-        Minimum number of errors for a horizon; with fewer, no density is added (``skipped_min_obs``).
+        Minimum number of distinct, finite forecast errors for a horizon; with fewer, no density is
+        added (``skipped_min_obs``).
     scale : {"rmse", "mae"}, default "rmse"
         Spread of the normal: RMSE, or MAE x sqrt(pi/2).
     estimator : {"ols", "sur"}, default "ols"
@@ -449,6 +521,14 @@ def add_density_from_oos_errors(
         Appended to each source to name the density source, so it never collides with an existing density
         source of the same name. Densities already stored under that name with identical values are
         dropped as duplicates; different values raise.
+    require_outturn_vintages : bool, default False
+        Refuse selected outturn data with missing release dates instead of using the approximate
+        target-date cutoff. This checks stored dates, not their provenance or time resolution.
+    include_support : bool, default False
+        Append counts of eligible release rows, repeated rows within the selected maturity, and
+        selected non-finite errors. For SUR these counts precede its recent-error and staircase
+        selection. ``n_errors`` remains the number used by the spread diagnostic (not a measure
+        of statistically independent errors).
 
     Returns
     -------
@@ -469,6 +549,12 @@ def add_density_from_oos_errors(
             f"data must be a DensityForecastData, got {type(data).__name__}. Construct a DensityForecastData "
             "and merge the ForecastData into it."
         )
+    for name, value in {
+        "require_outturn_vintages": require_outturn_vintages,
+        "include_support": include_support,
+    }.items():
+        if not isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"{name} must be a boolean, got {value!r}.")
     k = _resolve_k(k, data)
     _check_options(
         window=window,
@@ -481,9 +567,19 @@ def add_density_from_oos_errors(
         source_suffix=source_suffix,
     )
     levels = _resolve_levels(quantiles)
-    data._require_point_forecasts()
 
     criteria = {"variables": variables, "metrics": [metric], "sources": sources, "frequencies": frequency}
+    if require_outturn_vintages:
+        message = "Real-time densities require dated outturn releases when require_outturn_vintages=True."
+        if not data.outturn_vintages:
+            raise ValueError(message)
+        # Check before the matched table can silently discard rows with NaT.
+        outturns = data.outturns
+        if not outturns.empty:
+            relevant = filter_tables(outturns, **{**criteria, "sources": None})
+            if "vintage_date" not in relevant.columns or relevant["vintage_date"].isna().any():
+                raise ValueError(message)
+    data._require_point_forecasts()
     forecasts = filter_tables(data.forecasts, **criteria) if not data.forecasts.empty else data.forecasts
     if forecasts.empty:
         raise ValueError(f"No point forecasts match the requested filters: {criteria}.")
@@ -491,6 +587,14 @@ def add_density_from_oos_errors(
     if "target_minus_vintage" not in forecasts.columns:
         forecasts = compute_target_minus_vintage(forecasts)
     forecasts = forecasts.assign(horizon=forecasts["target_minus_vintage"].astype(int))
+    calendars = (
+        {
+            key: pd.DatetimeIndex(series["vintage_date"].unique()).sort_values()
+            for key, series in forecasts.groupby(_FORECAST_KEYS, sort=False)
+        }
+        if window is not None and estimator == "ols"
+        else {}
+    )
     # Density storage drops negative forecast horizons, so don't estimate or report them.
     forecasts = forecasts[forecasts["forecast_horizon"] >= 0]
 
@@ -511,6 +615,8 @@ def add_density_from_oos_errors(
                 estimator=estimator,
                 distribution=distribution,
                 levels=levels,
+                forecast_rounds=calendars.get(key),
+                include_support=include_support,
             )
             if spread.empty:
                 continue
@@ -523,7 +629,8 @@ def add_density_from_oos_errors(
     if estimates:
         diag = diag.merge(pd.concat(estimates, ignore_index=True), on=_ESTIMATE_KEYS, how="left")
     else:
-        diag = diag.assign(**{c: np.nan for c in _ESTIMATE_COLUMNS})
+        columns = [*_ESTIMATE_COLUMNS, *(_SUPPORT_COLUMNS if include_support else [])]
+        diag = diag.assign(**{c: np.nan for c in columns})
     n_errors = diag["n_errors"].fillna(0).astype(int)
     sigma = (diag["sigma_centred"] if centre == "bias_corrected" else diag["sigma"]).astype(float)
     diag = diag.assign(
@@ -552,7 +659,11 @@ def add_density_from_oos_errors(
         grid = _DISTRIBUTIONS[distribution](rows, keys, levels, offsets)
         data.add_density_forecasts(grid, extra_ids=data._extra_ids, metric=metric, data_check=False)
 
-    diag = diag[_DIAGNOSTIC_COLUMNS].sort_values(_ESTIMATE_KEYS).reset_index(drop=True)
+    columns = list(_DIAGNOSTIC_COLUMNS)
+    if include_support:
+        diag[_SUPPORT_COLUMNS] = diag[_SUPPORT_COLUMNS].fillna(0).astype(int)
+        columns.extend(_SUPPORT_COLUMNS)
+    diag = diag[columns].sort_values(_ESTIMATE_KEYS).reset_index(drop=True)
     metadata = {
         "test_name": "add_density_from_oos_errors",
         "parameters": {
@@ -569,4 +680,8 @@ def add_density_from_oos_errors(
         "filters": {"source": sources, "variable": variables, "metric": metric, "frequency": frequency},
         "date_range": (diag["vintage_date"].min(), diag["vintage_date"].max()),
     }
+    if require_outturn_vintages or include_support:
+        metadata["parameters"].update(
+            require_outturn_vintages=require_outturn_vintages, include_support=include_support
+        )
     return TestResult(diag, data.id_columns, metadata)
