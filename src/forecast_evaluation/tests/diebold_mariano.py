@@ -1,3 +1,4 @@
+import warnings
 from typing import Literal, Optional
 
 import numpy as np
@@ -93,6 +94,13 @@ def diebold_mariano_test(
 
     # Calculate DM statistic
     if (error_difference == 0).all():
+        # more or less identical forecasts which gives a variance too close to zero
+        # this inflates the DM stat, and we don't want that
+        warnings.warn(
+            "Diebold-Mariano test: Mean loss difference and its variance are both very close to zero. "
+            "This suggests identical forecasts. "
+            "Setting DM statistic to zero to avoid artificially high stats."
+        )
         dm_statistic = 0.0
     else:
         dm_statistic = mean_loss_diff / np.sqrt(variance)
