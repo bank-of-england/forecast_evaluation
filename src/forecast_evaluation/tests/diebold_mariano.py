@@ -93,9 +93,7 @@ def diebold_mariano_test(
     # -----------------------------------------------------------
 
     # Calculate DM statistic
-    dm_statistic = mean_loss_diff / np.sqrt(variance)
-
-    if (np.abs(mean_loss_diff) < 1e-6) & (np.sqrt(variance) < 1e-6):
+    if (error_difference == 0).all():
         # more or less identical forecasts which gives a variance too close to zero
         # this inflates the DM stat, and we don't want that
         warnings.warn(
@@ -104,6 +102,8 @@ def diebold_mariano_test(
             "Setting DM statistic to zero to avoid artificially high stats."
         )
         dm_statistic = 0.0
+    else:
+        dm_statistic = mean_loss_diff / np.sqrt(variance)
 
     # Adjustment for small sample sizes (Harvey et al. 1997, eq. 9)
     # https://doi.org/10.1016/S0169-2070(96)00719-4
