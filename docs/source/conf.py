@@ -3,11 +3,7 @@
 # For the full list of built-in configuration values, see the documentation:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
-import sys
-from pathlib import Path
-
-# Add src to path so Sphinx can import the package
-sys.path.insert(0, str(Path(__file__).parents[2] / "src"))
+from importlib import metadata
 
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
@@ -15,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).parents[2] / "src"))
 project = "Forecast Evaluation"
 copyright = "2026, Bank of England"
 author = "James Hurley, Paul Labonne, Harry Li"
-release = "0.1.13"
+release = metadata.version("forecast_evaluation")
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
@@ -52,4 +48,3 @@ exclude_patterns = ["api/generated/**"]
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
 html_theme = "sphinx_book_theme"
-html_static_path = ["_static"]

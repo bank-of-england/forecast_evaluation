@@ -3,8 +3,9 @@
 
 1. **Fork and clone the repository**
    ```bash
-   git clone https://github.com/bank-of-england/forecast_evaluation.git
+   git clone https://github.com/<your-github-user>/forecast_evaluation.git
    cd forecast_evaluation
+   git remote add upstream https://github.com/bank-of-england/forecast_evaluation.git
    ```
 
 2. **Set up development environment**
@@ -15,15 +16,15 @@
    pip install -e .[dev] # Install package in editable mode with dev dependencies
    ```
 
-3. **Install pre-commit hooks**
+3. **Install the `pre-commit` and `commit-msg` Git hooks**
    ```bash
    pre-commit install
    ```
-These hooks ensure that the code is formatted, tested and documented.
+These hooks run Ruff, pytest and doctests, and check Conventional Commit messages.
 
 4. **Verify installation**
    ```bash
-   pytest
+   pytest -n auto
    ```
 
 ## Development Workflow
@@ -37,36 +38,32 @@ These hooks ensure that the code is formatted, tested and documented.
 
 ## Protected Branches and Pull Requests
 
-All contributions must be submitted through a pull request. The `main` branch
-is protected, so contributors cannot push changes directly to it. Create a
-branch from `main`, commit and push your changes there, then open a pull request
-targeting `main`. The required check is the `package-quality` workflow, which
-must pass before the pull request can merge.
-Automated dependency and release changes follow the same pull-request process.
+Branch from `upstream/main`, push to your fork, and open a pull request targeting `main`.
+Use [Conventional Commits](https://www.conventionalcommits.org/) for the PR title and each non-merge commit.
+**Package quality** checks those messages, builds and installs the wheel, runs Ruff,
+builds the Sphinx site and reports branch coverage. The **Ecosystem gate** reports
+public API changes and runs OPERA's contract and pipeline tests against the candidate wheel.
 
 ### Creating a Feature Branch
 
 ```bash
-git checkout main
-git pull origin main
-git checkout -b feature/your-feature-name
+git fetch upstream
+git switch -c feature/your-feature-name upstream/main
 ```
 
 ### Keeping Your Branch Updated
 
 ```bash
-git checkout main
-git pull origin main
-git checkout feature/your-feature-name
-git rebase main  # Or merge if you prefer
+git fetch upstream
+git rebase upstream/main  # Run on your feature branch
 ```
 
 ### Commit your changes
 
 ```bash
 git add .
-git commit -m "describe your changes"
-git push  # or git push origin feature/your-feature-name
+git commit -m "feat: describe your change"
+git push -u origin feature/your-feature-name
 ```
 
 ## Code Standards
@@ -115,7 +112,7 @@ ruff check --fix
    ```bash
    ruff format # format code
    ruff check # format code
-   pytest # check that everything is working as intended
+   pytest -n auto
    
    cd docs
    .\make.bat html # update documentation
@@ -124,8 +121,32 @@ ruff check --fix
 7. **Commit and push your changes**
    ```bash
    git add .
-   git commit -m "Fixes #1: Describe your changes"
+   git commit -m "fix: describe the correction"
    git push origin fix/#1-prior
    ```
 
-8. **Submit a pull request**
+8. **Submit a pull request to `main`.**
+
+## Releases
+
+Maintainers squash reviewed topic PRs into `main`.
+
+Release Please opens a version and changelog PR on `main` and enables squash auto-merge.
+The ecosystem tests do not run on release PRs; package quality still runs.
+The default bump is a patch. To request another version, put `Release-As: x.y.z` in a
+commit footer that reaches `main`.
+
+Publishing the GitHub Release starts PyPI publication and Pages deployment independently.
+After PyPI publication, the pin workflow opens or updates the `opera-eco` dependency PR.
+Both release workflows can also be run manually for a specific Git ref.
+For a manual PyPI release, use a release tag or commit SHA: the pin workflow
+checks out the same ref again after publication, so a moving branch could point
+to a different version.
+
+Before the first release, maintainers must:
+
+- Allow squash merging and auto-merge, and require the package-quality check on `main`.
+- Configure `RELEASE_PLEASE_TOKEN` so the bot can manage release PRs, labels and releases
+  and trigger follow-on workflows. Keep `OPERA_ECO_PR_TOKEN` for pin PRs in `opera-eco`.
+- Set the PyPI trusted publisher to this repository's `publish-pypi.yml` workflow and
+  `pypi` environment. Set the Pages build source to **GitHub Actions**.

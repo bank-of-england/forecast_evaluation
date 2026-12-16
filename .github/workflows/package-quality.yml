@@ -1,16 +1,10 @@
 name: Package quality
 
-# Run quality checks for pull requests, branch pushes, or a manual run.
+# Run quality checks for pull requests targeting main.
 on:
   pull_request:
-    branches: [main, dev]
-  workflow_dispatch:
-  workflow_call:
-    inputs:
-      ref:
-        description: "Git ref to check out"
-        required: false
-        type: string
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
 
 permissions:
   contents: read
@@ -23,7 +17,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
@@ -31,15 +25,33 @@ jobs:
           python-version: "3.13"
           cache: pip
 
-      - name: Install package, development, and documentation dependencies
+      - name: Install package and development dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]" build twine
+
+      - name: Check PR title and commit messages
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          message_file="$RUNNER_TEMP/commit-message"
+          echo "Checking PR title"
+          printf '%s\n' "$PR_TITLE" > "$message_file"
+          pre-commit run conventional-pre-commit --hook-stage commit-msg --commit-msg-filename "$message_file"
+          git rev-list --reverse --no-merges "$BASE_SHA..$HEAD_SHA" | while read -r sha; do
+            echo "Checking commit $sha"
+            git show -s --format=%B "$sha" > "$message_file"
+            pre-commit run conventional-pre-commit --hook-stage commit-msg --commit-msg-filename "$message_file"
+          done
 
       - name: Build and inspect distribution
         run: |
           python -m build
           python -m twine check dist/*
+          python -m pip install --force-reinstall --no-deps dist/*.whl
 
       - name: Run Ruff linter
         run: ruff check .
@@ -47,5 +59,10 @@ jobs:
       - name: Check Ruff formatting
         run: ruff format --check .
 
-      - name: Run tests
-        run: pytest
+      - name: Check documentation
+        run: make -C docs html SPHINXOPTS="-W"
+
+      - name: Run tests with coverage
+        run: >-
+          pytest --cov=forecast_evaluation --cov-branch --cov-report=xml
+          --cov-report=markdown-append:"$GITHUB_STEP_SUMMARY"
