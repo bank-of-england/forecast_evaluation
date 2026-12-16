@@ -28,6 +28,7 @@
 ### Development
 - Density regression tests, numerical snapshots and shared fixtures.
 - Package quality and OPERA ecosystem checks; post-publication dependency-pin and generated-API updates through pull requests after PyPI availability.
+- Aligned release automation with OPERA: Conventional Commit checks, branch coverage, Release Please on `main`, and independent PyPI and Pages workflows.
 - Local Ruff, pytest and doctest hooks, plus protected-branch contribution guidance.
 
 ## 0.1.13

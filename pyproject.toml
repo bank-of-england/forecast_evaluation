@@ -40,13 +40,19 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "forecast_evaluation[docs]",
+    "conventional-pre-commit>=4.4.0",
     "pre_commit>=4.3.0",
     "pytest>=8.4.1",
+    "pytest-cov>=6.3",
+    "pytest-xdist",
     "syrupy",
     "ruff>=0.13.1",
+    "IPython>=9.4.0",
+]
+docs = [
     "Sphinx>=8.2.3",
     "sphinx-book-theme>=1.1.4",
-    "IPython>=9.4.0",
 ]
 
 [project.urls]

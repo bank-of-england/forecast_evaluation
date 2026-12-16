@@ -2,11 +2,16 @@ name: OPERA ecosystem pipelines
 
 # Build this module's wheel, install it into the ecosystem pinned by
 # opera-eco[test], and run opera-eco's shared contract and pipeline tests.
+#
+# Before the tests run, the job refreshes only the export list in the installed
+# forecast-evaluation snapshot and reports changes since the pinned release.
+# The opera-eco pin pull request updates the published snapshot after release.
+#
+# Skip Release Please pull requests because they only change the version and changelog.
 
 on:
   pull_request:
-    branches: [main, dev]
-  workflow_dispatch:
+    branches: [main]
 
 permissions:
   contents: read
@@ -14,6 +19,7 @@ permissions:
 jobs:
   ecosystem:
     name: Ecosystem gate
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
 
     steps:
@@ -39,6 +45,68 @@ jobs:
 
       - name: Verify dependencies
         run: python -m pip check
+
+      - name: Refresh forecast-evaluation API snapshot
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          from opera import skills
+          from opera.skill_api import (
+              SKILL_API_SPECS, collect_api, load_installed_expected_versions, render_api_block,
+          )
+          from opera.skills_manager import SKILL_FILES
+          from packaging.utils import canonicalize_name
+
+          skill = "forecast-evaluation"
+          spec = SKILL_API_SPECS[skill]
+          package = canonicalize_name(spec.package)
+          pinned = load_installed_expected_versions()[package]
+          candidate_exports = collect_api(spec)["exports"]
+          path = Path(skills.__file__).with_name(SKILL_FILES[skill])
+          published = path.read_bytes()
+          block = published.split(b"<!-- BEGIN GENERATED API -->", 1)[1]
+          block = block.split(b"<!-- END GENERATED API -->", 1)[0]
+          payload = block.split(b"```json", 1)[1].split(b"\n```", 1)[0]
+          snapshot = json.loads(payload)
+
+
+          def export_names(exports):
+              return {
+                  f"{module}.{name}"
+                  for module, names in exports.items()
+                  for name in names
+              }
+
+
+          def block_bytes(api):
+              newline = b"\r\n" if b"\r\n" in block else b"\n"
+              return render_api_block(api).encode("utf-8").replace(b"\n", newline)
+
+
+          before, after = export_names(snapshot["exports"]), export_names(candidate_exports)
+          changes = {"Added": sorted(after - before), "Removed": sorted(before - after)}
+          changes = {kind: names for kind, names in changes.items() if names}
+          title = f"Public exports changed since the pinned {package} {pinned}"
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"### {title}", file=summary)
+              for kind, names in changes.items():
+                  print(f"- {kind}: " + ", ".join(f"`{name}`" for name in names), file=summary)
+              if not changes:
+                  print("None.", file=summary)
+          if changes:
+              # Keep the published package, version and front matter for the contract tests.
+              original = block_bytes(snapshot)
+              if published.count(original) != 1:
+                  raise ValueError(f"Expected one canonical generated API block in {path.name}")
+              updated = block_bytes({**snapshot, "exports": candidate_exports})
+              path.write_bytes(published.replace(original, updated, 1))
+              detail = "; ".join(f"{kind}: {', '.join(names)}" for kind, names in changes.items())
+              print(f"::notice title={title}::{detail}")
+          PY
 
       - name: Run ecosystem contract tests
         run: pytest --pyargs opera.tests -m contract -vv

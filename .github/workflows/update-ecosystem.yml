@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  MODULE_PACKAGE: forecast_evaluation
+  MODULE_PACKAGE: forecast-evaluation
   MODULE_PIN: forecast_evaluation
   OPERA_ECO_REPOSITORY: bank-of-england/opera-eco
 

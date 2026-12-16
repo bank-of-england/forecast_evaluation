@@ -1,38 +1,45 @@
-name: Build and deploy Sphinx docs
+name: Deploy Documentation to GitHub Pages
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to deploy"
+        required: false
+        type: string
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: 
-      - ubuntu-latest
-
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          ref: ${{ inputs.ref || github.event.release.tag_name || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
         with:
           python-version: "3.11"
+          cache: pip
 
-      - name: Install dependencies
+      - name: Install documentation dependencies
         run: |
-          # Install the package and its dev dependencies in editable mode
-          pip install -e .[dev]
-          # Install Sphinx and other documentation dependencies
-          pip install sphinx sphinx-rtd-theme sphinx-book-theme myst-parser
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[docs]"
 
-      - name: Build docs
-        run: |
-          cd docs
-          make html
+      - name: Build documentation
+        run: make -C docs html SPHINXOPTS="-W"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
@@ -41,11 +48,13 @@ jobs:
 
   deploy:
     needs: build
+    permissions:
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
