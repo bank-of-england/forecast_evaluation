@@ -1,52 +1,29 @@
 # Changelog
 
-## Unreleased
-### Added
-- Normal, two-piece normal, Azzalini skew-t and semi-parametric MPZ distributions, with PDF, CDF, quantile and moment calculations. Two-piece normals support Bank of England fan-chart parameter conversion.
-- `to_distribution()` and `ForecastDistributions.from_params()` for fitted or known-parameter densities, with diagnostics. MPZ uses stored quantiles directly without parametric fitting.
-- `compute_pit()` and density evaluation tables with `k` revision selection, including `"latest"`.
-- Knuppel, Mitchell-Weale, Rossi-Sekhposyan and Galvao-Mantoan-Mitchell calibration tests, including joint-horizon calibration.
-- CRPS, quantile-weighted CRPS and sharpness analysis, with PIT, CRPS and sharpness plots through `TestResult.plot()`.
-- `plot_density_vintage()` options: `k=12` and keyword-only `convert_to_percentage` for growth metrics.
-- Density summaries, top-level API exports including `create_sample_density_forecasts()`, a worked notebook, dashboard example and methodology documentation.
-- Real-time marginal densities from observable out-of-sample forecast errors, with per-horizon diagnostics and uncertainty plots.
-
-### Adjustments
-- Aligned density constructors and validation with `ForecastData`; supplied density metrics remain unchanged, with point conversion explicit.
-- Finite quantiles in [0, 1] and finite values required. By default, `crossing="rearrange"` sorts crossings with warnings; `"error"` rejects and `"ignore"` preserves them. Negative information horizons are dropped with warnings.
-- `to_point_forecast()` preserves sources, supports `source_suffix` and `on_missing="raise"`, and otherwise selects the nearest quantile common across each path, breaking ties downwards. Numeric and string levels are accepted. Repeated conversions are idempotent; conflicts raise errors.
-- Sampling uses filtered densities, requires two distinct quantiles and warns about clamped tails. Draws are independent, not joint paths. Sampling and sample generators use private random generators; example density levels match point examples.
-- Vintage plots use keyword-only `quantiles` and `return_plot`; positional quantiles are deprecated. Positional support remains for one release; defaults are `(0.16, 0.5, 0.84)`. Missing quantiles warn and use nearest levels; invalid or duplicate selections raise errors.
-- Historical outturns use the forecast vintage; subsequent outturns use `k`, falling back to the furthest maturity.
-
-### Fixed
-- Density identifiers exclude `quantile` and retain extra IDs; failed additions and merges restore state. Merges into plain `ForecastData` warn about discarded densities.
-- Density-only filtering, dashboards and notebook representations. Skipped custom filters warn; point-only analyses require conversion. `clear_filter()` restores all stored views. Dashboards show placeholders until point forecasts are available.
-- Supplied growth outturns override derived duplicates, warning on discrepancies except for aligned nowcast snapshots.
-- Rossi-Sekhposyan and Galvao-Mantoan-Mitchell bootstrap tests default to `seed=42`; fitting warnings identify callers.
-
-### Development
-- Density regression tests, numerical snapshots and shared fixtures.
-- Package quality and OPERA ecosystem checks; post-publication dependency-pin and generated-API updates through pull requests after PyPI availability.
-- Aligned release automation with OPERA: Conventional Commit checks, branch coverage, Release Please on `main`, and independent PyPI and Pages workflows.
-- Local Ruff, pytest and doctest hooks, plus protected-branch contribution guidance.
-
 ## [0.1.14](https://github.com/bank-of-england/forecast_evaluation/compare/v0.1.13...v0.1.14) (2026-12-16)
 
 
 ### Features
 
 * **density:** add convert_to_percentage to plot_density_vintage ([1e67428](https://github.com/bank-of-england/forecast_evaluation/commit/1e6742881999efc15dc53658eedfba7a6998469b))
+* **density:** add `crossing=` policy for crossed quantiles: `"rearrange"` (default, with a warning), `"error"` or `"ignore"` ([0ab5993](https://github.com/bank-of-england/forecast_evaluation/commit/0ab5993baa6de1a0dd077b12139d3313526b6972))
 * **density:** add CRPS scoring and sharpness analysis ([dbaa50b](https://github.com/bank-of-england/forecast_evaluation/commit/dbaa50b171f181e960d09214fa355a8e301182c2))
 * **density:** add evaluation plots and public API exports ([21de662](https://github.com/bank-of-england/forecast_evaluation/commit/21de6626ce1a199915effb42135597259a5006e2))
+* **density:** add `ForecastDistributions.from_params()` for known-parameter densities; MPZ uses stored quantiles without parametric fitting ([ef5a88b](https://github.com/bank-of-england/forecast_evaluation/commit/ef5a88b1f468405acc2470e41c25d2769167ea9a))
 * **density:** add k-based outturn selection and align vintage plotting with point forecasts ([0abcd63](https://github.com/bank-of-england/forecast_evaluation/commit/0abcd63a435a50a3338e52a4732b066339b16623))
 * **density:** add MTP replication checks and evaluation examples ([475a457](https://github.com/bank-of-england/forecast_evaluation/commit/475a4577fa66970a9a2b40f5144d6a68991bfe4d))
 * **density:** add normal, two-piece normal, skew-t and MPZ distribution families ([1da271a](https://github.com/bank-of-england/forecast_evaluation/commit/1da271abbfcfb2ef0c61cf39979c668e50329a22))
 * **density:** add Normal, two-piece normal, skew-t and MPZ distribution families ([0f82d95](https://github.com/bank-of-england/forecast_evaluation/commit/0f82d950c90e2f51b23a84562dfda1b28241f116))
 * **density:** add PIT, Knuppel and Mitchell-Weale calibration tests ([ff9ba45](https://github.com/bank-of-england/forecast_evaluation/commit/ff9ba45d4ec499432f61e5e2950cdefeeabca131))
+* **density:** add quantile-weighted CRPS ([dbaa50b](https://github.com/bank-of-england/forecast_evaluation/commit/dbaa50b171f181e960d09214fa355a8e301182c2))
 * **density:** add Rossi-Sekhposyan and GMM path tests ([35bb5d4](https://github.com/bank-of-england/forecast_evaluation/commit/35bb5d491a6a299b96af13bd5e39614526dde4ee))
+* **density:** add `source_suffix` and `on_missing="raise"` to `to_point_forecast()`; preserve source names, accept numeric or string levels, keep repeated conversions idempotent and raise on conflicts ([4606c59](https://github.com/bank-of-england/forecast_evaluation/commit/4606c5956159b893b1f394aedd3199d98abc16a8))
+* **density:** build density evaluation tables with `k` outturn selection, including `"latest"` ([ff9ba45](https://github.com/bank-of-england/forecast_evaluation/commit/ff9ba45d4ec499432f61e5e2950cdefeeabca131))
+* **density:** convert Bank of England fan-chart parameters to two-piece normal densities ([0f82d95](https://github.com/bank-of-england/forecast_evaluation/commit/0f82d950c90e2f51b23a84562dfda1b28241f116))
 * **density:** describe density forecasts in summary and guard point-only analyses ([daef3a0](https://github.com/bank-of-england/forecast_evaluation/commit/daef3a083d7a23f8fa75d1fb976897098fff20ab))
+* **density:** export `create_sample_density_forecasts()` and `plot_density_vintage()` from the top-level package ([6f9b8bd](https://github.com/bank-of-england/forecast_evaluation/commit/6f9b8bdb57d67237b1be00eb039dc19b38ca4325))
 * **density:** fit parametric densities to stored quantiles ([ef5a88b](https://github.com/bank-of-england/forecast_evaluation/commit/ef5a88b1f468405acc2470e41c25d2769167ea9a))
+* **density:** make `quantiles` and `return_plot` keyword-only in `plot_density_vintage()`, defaulting to `(0.16, 0.5, 0.84)`; positional quantiles are deprecated and remain supported for one release ([6f9b8bd](https://github.com/bank-of-england/forecast_evaluation/commit/6f9b8bdb57d67237b1be00eb039dc19b38ca4325))
 * **oos-error-density:** add add_density_from_oos_errors and DensityForecastData method ([0392509](https://github.com/bank-of-england/forecast_evaluation/commit/03925094e6b49d0df7dd468d25ae4e4dcf16084f))
 * **oos-error-density:** add plot of uncertainty over time ([ea1183a](https://github.com/bank-of-england/forecast_evaluation/commit/ea1183a16868833dc9c320bc03c12f2d9ea0da20))
 * **oos-error-density:** add real-time OOS error selection and spread estimators ([a025bdd](https://github.com/bank-of-england/forecast_evaluation/commit/a025bdd9f44ae127b14f7201dedb7f780d7b3773))
@@ -56,16 +33,25 @@
 
 * **ci:** adapt ecosystem update workflow for forecast_evaluation ([8039283](https://github.com/bank-of-england/forecast_evaluation/commit/803928379a5e4cb1660069056a5338be5f99dace))
 * **dashboard:** build sidebar for density-only objects (A5) ([c2b5266](https://github.com/bank-of-england/forecast_evaluation/commit/c2b52668039f5cbcec107c2cab79821d507026dc))
+* **dashboard:** show placeholders until point forecasts are available ([daef3a0](https://github.com/bank-of-england/forecast_evaluation/commit/daef3a083d7a23f8fa75d1fb976897098fff20ab))
 * **data:** avoid duplicating supplied pop/yoy outturns ([72098dc](https://github.com/bank-of-england/forecast_evaluation/commit/72098dc45772d1df15513f19696345583cc4255e))
+* **data:** warn when supplied pop/yoy outturns differ from derived values, except for aligned nowcast snapshots ([72098dc](https://github.com/bank-of-england/forecast_evaluation/commit/72098dc45772d1df15513f19696345583cc4255e))
 * **density:** align constructor, IDs, and merge behavior ([03bf566](https://github.com/bank-of-england/forecast_evaluation/commit/03bf566292b3c45de1c7d39f4991933b665df7a6))
 * **density:** attribute fit warnings to the caller ([8014a99](https://github.com/bank-of-england/forecast_evaluation/commit/8014a995ccfc4878f894113c2587072e28cd477a))
 * **density:** default plot quantiles to None and make _repr_html_ consistent with __repr__ (A4, A6) ([163f890](https://github.com/bank-of-england/forecast_evaluation/commit/163f890769384e8779474b92b06e5f9375ba9b82))
 * **density:** default Rossi-Sekhposyan and GMM tests to seed 42 ([9c65581](https://github.com/bank-of-england/forecast_evaluation/commit/9c6558186b580734a1bd99e85858aeeb0877a02d))
+* **density:** drop negative forecast horizons with a warning ([03bf566](https://github.com/bank-of-england/forecast_evaluation/commit/03bf566292b3c45de1c7d39f4991933b665df7a6))
 * **density:** filter outturns for density-only objects and warn on skipped custom filters ([e51d2c4](https://github.com/bank-of-england/forecast_evaluation/commit/e51d2c4985f2fb39c5ca77864b2c313e9cabee00))
 * **density:** finalize sample generators, docs, and regression tests ([88f73bd](https://github.com/bank-of-england/forecast_evaluation/commit/88f73bd5d5f3a7a83c01bb3576f9170243408bfc))
+* **density:** keep supplied density metrics unchanged and share validation with `ForecastData` ([186565b](https://github.com/bank-of-england/forecast_evaluation/commit/186565bdd042b1e30ce3ce0f17a6697cbdc8e086))
+* **density:** make `clear_filter()` restore all stored views ([186565b](https://github.com/bank-of-england/forecast_evaluation/commit/186565bdd042b1e30ce3ce0f17a6697cbdc8e086))
 * **density:** make to_point_forecast keep extra ids and pick quantile levels deterministically ([4606c59](https://github.com/bank-of-england/forecast_evaluation/commit/4606c5956159b893b1f394aedd3199d98abc16a8))
+* **density:** restore state when adding or merging forecasts fails ([186565b](https://github.com/bank-of-england/forecast_evaluation/commit/186565bdd042b1e30ce3ce0f17a6697cbdc8e086))
 * **density:** sample densities with a private rng and warn on clamped tails ([9a8e2e5](https://github.com/bank-of-england/forecast_evaluation/commit/9a8e2e57ba7e2ca1c79de4e569e1b762587f785a))
+* **density:** sample from filtered densities and require two distinct quantiles; draws are independent, not joint paths ([9a8e2e5](https://github.com/bank-of-england/forecast_evaluation/commit/9a8e2e57ba7e2ca1c79de4e569e1b762587f785a))
 * **density:** validate quantiles and handle crossings ([0ab5993](https://github.com/bank-of-england/forecast_evaluation/commit/0ab5993baa6de1a0dd077b12139d3313526b6972))
+* **density:** warn on missing vintage-plot quantiles and use the nearest stored level; reject invalid or duplicate levels ([6f9b8bd](https://github.com/bank-of-england/forecast_evaluation/commit/6f9b8bdb57d67237b1be00eb039dc19b38ca4325))
+* **density:** warn when merging density forecasts into plain `ForecastData` ([03bf566](https://github.com/bank-of-england/forecast_evaluation/commit/03bf566292b3c45de1c7d39f4991933b665df7a6))
 * exclude quantile from density forecast identifiers ([9c53756](https://github.com/bank-of-england/forecast_evaluation/commit/9c537568891867e39fc4e0ffafa471ea0b962443))
 * remove duplicate entries from package ([5f83477](https://github.com/bank-of-england/forecast_evaluation/commit/5f8347795e7ae9c5cfe920cb04ecf6ddb074d350))
 * require compatible statsmodels version ([430f61f](https://github.com/bank-of-england/forecast_evaluation/commit/430f61fec7b00bf17d3d00fb1762b15716e69bdc))
@@ -74,6 +60,8 @@
 ### Documentation
 
 * **changelog:** update changelog ([17e4c5a](https://github.com/bank-of-england/forecast_evaluation/commit/17e4c5ae0267c474b1d758a64109b590fdd5b078))
+* **contributing:** document protected branches, Conventional Commits and the release process ([a209b08](https://github.com/bank-of-england/forecast_evaluation/commit/a209b080ff4cccf707aa89c094ee2fc6ebe23fc8))
+* **density:** document density forecast interpretation and evaluation methodology ([475a457](https://github.com/bank-of-england/forecast_evaluation/commit/475a4577fa66970a9a2b40f5144d6a68991bfe4d))
 * **gitignore:** update .gitignore ([465be9d](https://github.com/bank-of-england/forecast_evaluation/commit/465be9d5936d7ec94ac76fae9a91563533f8ce03))
 * **gitignore:** update .gitignore ([ee3938e](https://github.com/bank-of-england/forecast_evaluation/commit/ee3938ed2c3dea11d2cf52bd57ccbce58e423fad))
 * **gitignore:** update .gitignore ([6f9b8bd](https://github.com/bank-of-england/forecast_evaluation/commit/6f9b8bdb57d67237b1be00eb039dc19b38ca4325))
@@ -88,6 +76,24 @@
 * **oos-error-density:** tweak order of example notebook to better structure density functionalities ([957c7dc](https://github.com/bank-of-england/forecast_evaluation/commit/957c7dcb0792f9ebf0799a074104ca281bbfa954))
 * update .gitignore ([efcd82c](https://github.com/bank-of-england/forecast_evaluation/commit/efcd82c38548cd9fb24b02f7a5c95f28907b1e81))
 * update .gitignore ([12eeba4](https://github.com/bank-of-england/forecast_evaluation/commit/12eeba47b45483fe67749cbb6e053d5e0e56fd27))
+
+
+### Miscellaneous Chores
+
+* **tooling:** add local Ruff, pytest and doctest pre-commit hooks ([d68d9bc](https://github.com/bank-of-england/forecast_evaluation/commit/d68d9bca07f5ac38e54636c8da643560d36cf6e1))
+
+
+### Tests
+
+* **density:** add shared density fixtures ([07ef93b](https://github.com/bank-of-england/forecast_evaluation/commit/07ef93b8349523314df7ea3c8e45ba88b2d226b3))
+* **density:** snapshot numerical baseline ([159e0e5](https://github.com/bank-of-england/forecast_evaluation/commit/159e0e532071c372952a29e7ee8ba5131b659858))
+
+
+### Continuous Integration
+
+* add package-quality and OPERA ecosystem checks ([603d45c](https://github.com/bank-of-england/forecast_evaluation/commit/603d45cc4f5a45af87704531e96eea6a12587811))
+* align release automation with OPERA: Conventional Commit checks, branch coverage, Release Please on `main`, and independent PyPI and Pages workflows ([a209b08](https://github.com/bank-of-england/forecast_evaluation/commit/a209b080ff4cccf707aa89c094ee2fc6ebe23fc8))
+* open opera-eco dependency-pin and generated-API pull requests only once the release is on PyPI ([9d86484](https://github.com/bank-of-england/forecast_evaluation/commit/9d86484a79ef1dd0b4a6112467493bfba191aa87))
 
 ## 0.1.13
 ### Added
