@@ -193,7 +193,12 @@ def test_observable_errors_exclude_callable(matched):
     windowed = _observable_errors(matched, vintage, k=12, window=3, exclude=exclude)
 
     expected = filter_k(exclude(_cut(matched, vintage)), 12)
-    pd.testing.assert_frame_equal(_sorted(result), _sorted(expected))
+    # The original latest_vintage is an all-time maximum. The callback and
+    # its result see the latest release actually available at this vintage.
+    pd.testing.assert_frame_equal(
+        _sorted(result).drop(columns="latest_vintage"), _sorted(expected).drop(columns="latest_vintage")
+    )
+    assert result["latest_vintage"].between(result["vintage_date_outturn"], vintage).all()
     # The excluded round keeps its window slot; no older round is pulled in.
     assert _rounds(windowed, "mpr") == list(ROUNDS[7:9])
 
