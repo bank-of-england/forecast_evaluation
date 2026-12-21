@@ -73,6 +73,88 @@ def test_plot_oos_uncertainty_excludes_skipped_but_keeps_fallback():
     assert all(1.0 not in values for values in series.values())
 
 
+def test_plot_oos_uncertainty_labels_source_once_when_it_matches_cleaned_unique_id():
+    diagnostics = _diagnostics().loc[lambda df: (df["source"] == "main") & (df["horizon"] == 1)]
+    diagnostics = diagnostics.assign(unique_id="main + + ")
+
+    _, axes = fe.plot_oos_uncertainty(diagnostics, variable="cpi", horizons=1, return_plot=True)
+
+    assert [line.get_label() for line in axes.lines] == ["main"]
+
+
+def test_plot_oos_uncertainty_labels_source_and_id_when_they_differ():
+    _, axes = fe.plot_oos_uncertainty(_diagnostics(), variable="cpi", horizons=1, sources="main", return_plot=True)
+
+    assert [line.get_label() for line in axes.lines] == ["main / model"]
+
+
+def test_plot_oos_uncertainty_labels_cleaned_id_without_source_column():
+    diagnostics = _diagnostics().loc[lambda df: df["source"] == "main"].drop(columns="source")
+    diagnostics = diagnostics.assign(unique_id="model + ")
+
+    _, axes = fe.plot_oos_uncertainty(diagnostics, variable="cpi", horizons=1, return_plot=True)
+
+    assert [line.get_label() for line in axes.lines] == ["model"]
+
+
+def _mixed_diagnostics(rows):
+    return pd.DataFrame(
+        [
+            {
+                "variable": "cpi",
+                "source": "main",
+                "unique_id": "model",
+                "metric": metric,
+                "frequency": frequency,
+                "vintage_date": vintage_date,
+                "horizon": 1,
+                "sigma": sigma,
+                "status": "ok",
+            }
+            for metric, frequency, vintage_date, sigma in rows
+        ]
+    )
+
+
+def test_plot_oos_uncertainty_separates_metrics_with_same_source_and_id():
+    diagnostics = _mixed_diagnostics(
+        [
+            ("yoy", "Q", "2020-03-31", 0.8),
+            ("level", "Q", "2020-03-31", 8.0),
+            ("yoy", "Q", "2020-06-30", 0.9),
+            ("level", "Q", "2020-06-30", 9.0),
+        ]
+    )
+
+    _, axes = fe.plot_oos_uncertainty(diagnostics, variable="cpi", horizons=1, return_plot=True)
+
+    series = {line.get_label(): list(line.get_ydata()) for line in axes.lines}
+    assert series == {"main / model (yoy)": [0.8, 0.9], "main / model (level)": [8.0, 9.0]}
+
+
+def test_plot_oos_uncertainty_separates_frequencies_with_same_source_and_id():
+    diagnostics = _mixed_diagnostics(
+        [
+            ("yoy", "Q", "2020-03-31", 0.8),
+            ("yoy", "Q", "2020-06-30", 0.9),
+            ("yoy", "Y", "2020-12-31", 1.5),
+        ]
+    )
+
+    _, axes = fe.plot_oos_uncertainty(diagnostics, variable="cpi", horizons=1, return_plot=True)
+
+    series = {line.get_label(): list(line.get_ydata()) for line in axes.lines}
+    assert series == {"main / model (Q)": [0.8, 0.9], "main / model (Y)": [1.5]}
+
+
+def test_plot_oos_uncertainty_without_metric_frequency_columns():
+    diagnostics = _diagnostics().drop(columns=["metric", "frequency"])
+
+    _, axes = fe.plot_oos_uncertainty(diagnostics, variable="cpi", horizons=1, return_plot=True)
+
+    assert [line.get_label() for line in axes.lines] == ["main / model", "alt / model"]
+
+
 def test_plot_oos_uncertainty_requires_source_column_when_filtering_sources():
     diagnostics = _diagnostics().drop(columns="source")
 
