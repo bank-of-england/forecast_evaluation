@@ -21,6 +21,9 @@ def plot_oos_uncertainty(
 ):
     """Plot estimated uncertainty scales over vintages, with one panel per horizon.
 
+    Each line is one source, model, metric and frequency. Metric and frequency are added to the
+    legend label only when they vary in the plotted data.
+
     Parameters
     ----------
     diagnostics : TestResult or pandas.DataFrame
@@ -87,6 +90,12 @@ def plot_oos_uncertainty(
         )
 
     frame["vintage_date"] = pd.to_datetime(frame["vintage_date"])
+    group_columns = [column for column in ("source", "unique_id", "metric", "frequency") if column in frame.columns]
+    varying = [
+        column
+        for column in ("metric", "frequency")
+        if column in frame.columns and frame[column].nunique(dropna=False) > 1
+    ]
     fig, axes = create_themed_figure(nrows=len(horizons), ncols=1, sharex=True)
     if len(horizons) == 1:
         axes = [axes]
@@ -94,18 +103,14 @@ def plot_oos_uncertainty(
     for index, horizon in enumerate(horizons):
         ax = axes[index]
         panel = frame.loc[frame["horizon"] == horizon]
-        group_columns = ["unique_id"]
-        if "source" in panel.columns:
-            group_columns.insert(0, "source")
-        for series_key, series in panel.groupby(group_columns, sort=False):
+        for series_key, series in panel.groupby(group_columns, sort=False, dropna=False):
             series = series.sort_values("vintage_date")
-            if "source" in panel.columns:
-                source, unique_id = series_key
-                readable_id = clean_unique_id(unique_id)
-                display_id = readable_id if source == readable_id else f"{source} / {readable_id}"
-            else:
-                (unique_id,) = series_key
-                display_id = clean_unique_id(unique_id)
+            key = dict(zip(group_columns, series_key if isinstance(series_key, tuple) else (series_key,)))
+            readable_id = clean_unique_id(key["unique_id"])
+            source = key.get("source")
+            display_id = readable_id if source is None or source == readable_id else f"{source} / {readable_id}"
+            if varying:
+                display_id += f" ({', '.join(str(key[column]) for column in varying)})"
             ax.plot(series["vintage_date"], series["sigma"], marker="o", label=display_id)
         ax.set_title(f"Forecast Horizon = {horizon}")
         ax.set_xlabel("Vintage date")
