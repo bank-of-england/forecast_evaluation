@@ -312,13 +312,13 @@ def test_false_compute_levels_is_inherited_by_batched_forecast_additions(isolate
     simulation = SimulationData(outturns_data=outturns, compute_levels=False, data_check=False)
     pop_forecasts = forecasts.assign(metric="pop")
 
-    for draw in sorted(pop_forecasts["draw"].unique()):
-        simulation.add_forecasts(
-            pop_forecasts.loc[pop_forecasts["draw"].eq(draw)],
-            data_check=False,
-        )
+    for _, batch in pop_forecasts.groupby("forecast_horizon"):
+        simulation.add_forecasts(batch, data_check=False)
 
     assert set(simulation.forecasts["metric"]) == {"pop"}
+    _, panel = next(simulation.iter_panels())
+    panel.clear_filter()
+    assert set(panel.forecasts["metric"]) == {"pop"}
     simulation.clear_filter()
     assert set(simulation.forecasts["metric"]) == {"pop"}
 
@@ -344,8 +344,8 @@ def test_compatible_false_compute_levels_merge_preserves_non_level_forecasts(iso
 def test_normalised_extra_ids_can_be_ingested_and_aggregated(isolated_inputs):
     outturns, forecasts = isolated_inputs
     simulation = SimulationData(outturns_data=outturns, data_check=False)
-    first_batch = forecasts.loc[forecasts["draw"].eq(0)].assign(**{"model label": "small"})
-    second_batch = forecasts.loc[forecasts["draw"].eq(1)].assign(model_label="small")
+    first_batch = forecasts.loc[forecasts["forecast_horizon"].eq(0)].assign(**{"model label": "small"})
+    second_batch = forecasts.loc[forecasts["forecast_horizon"].eq(1)].assign(model_label="small")
 
     simulation.add_forecasts(first_batch, extra_ids=["model label"], data_check=False)
     simulation.add_forecasts(second_batch, data_check=False)
@@ -354,7 +354,7 @@ def test_normalised_extra_ids_can_be_ingested_and_aggregated(isolated_inputs):
     summary = simulation.aggregate_accuracy(accuracy, across=["draw"])
 
     assert simulation.id_columns == ["source", "model_label"]
-    assert set(accuracy.to_df()["model_label"]) == {"small"}
+    assert set(accuracy["model_label"]) == {"small"}
     assert set(summary["model_label"]) == {"small"}
 
 
@@ -373,7 +373,7 @@ def test_merge_adopts_forecast_identity_from_forecast_bearing_collection(isolate
     summary = outturn_only.aggregate_accuracy(accuracy, across=["draw"])
 
     assert outturn_only.id_columns == ["source", "model_label"]
-    assert not accuracy.to_df().empty
+    assert not accuracy.empty
     assert set(summary["model_label"]) == {"small"}
 
 

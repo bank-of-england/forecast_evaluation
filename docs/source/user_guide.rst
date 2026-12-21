@@ -110,6 +110,53 @@ The package supports different forecast metrics such as ``levels``, ``pop`` (per
 ``yoy`` (year-on-year). When required, transformations between these representations are computed
 internally when enough outturn history is available.
 
+Evaluating simulations
+----------------------
+
+Use ``SimulationData`` for simulated point forecasts and ``ForecastData`` for ordinary forecasts.
+Put the same path identifiers on forecasts and outturns: by default ``draw`` and ``scenario``.
+Use ``simulation_ids=("draw",)`` for a study with no scenarios. Every draw must be a non-negative
+integer. Other forecast labels, such as a model variant, belong in ``extra_ids`` rather than
+``simulation_ids``.
+
+Within each scenario (and each combination of any other simulation identifiers), draws must
+cover the same observation keys. Outturns must match on variable, frequency, metric, target
+date and vintage. Forecasts must also match on model, any extra forecast labels and forecast
+horizon. Values and row order may differ. The number of forecasts need not equal the number
+of outturns: for example, outturns can include history used to fit the model.
+
+The constructor and each update reject a mismatched schedule with a ``ValueError``. For example,
+if June is present in draw 1 but missing in draw 2, adding July to draw 2 does not fix the
+mismatch. Add new dates or models for all draws in the same batch. To add a complete new draw
+to a simulation that already contains forecasts, build that draw separately and merge it.
+An unsuccessful update leaves the original data unchanged. A filter may select whole draws,
+but the draws it retains must still cover the same observations.
+
+.. code-block:: python
+
+   sim = fe.SimulationData(outturns_data=simulated_outturns, forecasts_data=simulated_forecasts)
+   accuracy = sim.accuracy()
+   bias = sim.bias()
+   accuracy.summary[["scenario", "source", "horizon", "rmse", "n_draws_expected", "mse_n"]]
+   bias.by_draw[["draw", "scenario", "source", "horizon", "bias_estimate"]]
+
+Both methods keep scenarios, models, variables, metrics, frequencies and horizons separate.
+Within each group, every draw has equal weight. ``rmse`` is the square root of the mean of
+the per-draw MSEs, not the mean of the per-draw RMSEs. ``bias_estimate_mean`` is the mean
+of the per-draw signed errors (outturn minus forecast). Its Monte Carlo standard error assumes
+independent draws; it is not a pooled time-series regression or an average of p-values.
+
+For each reported combination, ``n_draws_expected`` counts active draws in that scenario.
+Each estimate's ``_n`` counts contributions; ``_n_missing`` counts expected paths without
+a usable estimate. A draw excluded by a path filter is not expected. When aggregating
+precomputed accuracy or bias, draws must report the same observation counts and, if supplied,
+the same start and end dates.
+
+Use ``sim.accuracy(source="model", benchmark_model="benchmark")`` to compare two forecast IDs.
+``by_draw`` contains their paired RMSE ratios and ``summary`` reports the mean of those ratios.
+A zero benchmark RMSE leaves that ratio undefined; the model's own RMSE still counts.
+A benchmark forecast missing from one draw is a schedule error, not a missing ratio.
+
 Working With ForecastData
 -------------------------
 

@@ -74,9 +74,92 @@ def test_clear_filter_handles_outturn_only_simulations():
     assert simulation_data.df.empty
 
 
+@pytest.mark.parametrize(
+    ("kind", "column", "replacement"),
+    [
+        ("outturn", None, None),
+        ("outturn", "date", "2020-12-31"),
+        ("outturn", "vintage_date", "2021-03-31"),
+        ("forecast", None, None),
+        ("forecast", "forecast_horizon", 2),
+        ("forecast", "model_label", "large"),
+    ],
+)
+def test_constructor_rejects_mismatched_draw_schedules(kind, column, replacement):
+    outturns = _outturns().query("scenario == 'baseline'").assign(vintage_date="2020-12-31")
+    forecasts = _forecasts().query("scenario == 'baseline'").assign(model_label="small")
+    outturns = pd.concat([outturns, outturns.assign(date="2020-09-30")], ignore_index=True)
+    forecasts = pd.concat([forecasts, forecasts.assign(date="2020-09-30")], ignore_index=True)
+    table = forecasts if kind == "forecast" else outturns
+    if column is None:
+        table.drop(index=3, inplace=True)
+    else:
+        table.loc[3, column] = replacement
+
+    with pytest.raises(ValueError, match=rf"{kind} schedule.*draw.*2.*baseline") as exc:
+        SimulationData(outturns, forecasts, extra_ids=["model_label"], data_check=False)
+    counts = "found 1, expected 2" if column is None else "found 2, expected 2"
+    assert counts in str(exc.value)
+    if column is not None:
+        assert "Missing key:" in str(exc.value)
+
+
+@pytest.mark.parametrize("kind", ["forecast", "outturn"])
+def test_incomplete_update_leaves_simulation_unchanged(simulation_data, kind):
+    outturns, forecasts = simulation_data.outturns, simulation_data.forecasts
+    with pytest.raises(ValueError, match=rf"{kind} schedule"):
+        if kind == "forecast":
+            simulation_data.add_forecasts(_forecasts().iloc[[0]].assign(source="second_model"), data_check=False)
+        else:
+            simulation_data.add_outturns(_outturns().iloc[[0]].assign(date="2020-09-30"))
+    pd.testing.assert_frame_equal(simulation_data.outturns, outturns)
+    pd.testing.assert_frame_equal(simulation_data.forecasts, forecasts)
+
+
+def test_merge_checks_new_draw_even_if_it_has_no_forecasts(simulation_data):
+    new_draw = SimulationData(outturns_data=_outturns().query("draw == 1").assign(draw=3), outturn_vintages=False)
+    with pytest.raises(ValueError, match="forecast schedule.*draw.*3"):
+        simulation_data.merge(new_draw)
+    assert set(simulation_data.df["draw"]) == {1, 2}
+
+    new_draw.add_forecasts(_forecasts().query("draw == 1").assign(draw=3), data_check=False)
+    simulation_data.merge(new_draw)
+    assert set(simulation_data.df["draw"]) == {1, 2, 3}
+
+
+def test_draw_schedules_are_compared_within_other_path_ids_and_ignore_row_order():
+    outturns = _outturns().rename(columns={"scenario": "experiment"})
+    extra_history = outturns.query("experiment == 'shock'").assign(date="2020-03-31")
+    outturns = pd.concat([extra_history.iloc[[1]], outturns, extra_history.iloc[[0]]], ignore_index=True)
+    forecasts = _forecasts().rename(columns={"scenario": "experiment"}).iloc[::-1]
+    simulation = SimulationData(
+        outturns, forecasts, simulation_ids=("experiment", "draw"), outturn_vintages=False, data_check=False
+    )
+    assert simulation.accuracy().summary["n_draws"].eq(2).all()
+
+
+def test_filtering_a_returned_panel_leaves_the_simulation_unchanged(simulation_data):
+    before = simulation_data.df
+    panel = simulation_data.panels[(1, "baseline")]
+    panel.filter(custom_filter=lambda frame: frame.iloc[:0])
+    pd.testing.assert_frame_equal(simulation_data.df, before)
+
+
+def test_filter_cannot_unbalance_only_the_joined_evaluation_table(simulation_data):
+    def remove_one_error(frame):
+        if "forecast_error" in frame:
+            return frame.loc[~(frame["scenario"].eq("baseline") & frame["draw"].eq(2))]
+        return frame
+
+    before = simulation_data.df
+    with pytest.raises(ValueError, match="evaluation schedule.*baseline"):
+        simulation_data.filter(custom_filter=remove_one_error)
+    pd.testing.assert_frame_equal(simulation_data.df, before)
+
+
 def test_accuracy_is_evaluated_per_path_and_aggregation_retains_scenario(simulation_data):
-    accuracy = simulation_data.evaluate_accuracy(k=0)
-    result = accuracy.to_df()
+    accuracy = simulation_data.accuracy(k=0)
+    result = accuracy.by_draw
 
     assert set(result[["draw", "scenario"]].itertuples(index=False, name=None)) == set(simulation_data.panels)
     assert result.groupby(["draw", "scenario"], dropna=False)["mse"].first().to_dict() == {
@@ -86,11 +169,34 @@ def test_accuracy_is_evaluated_per_path_and_aggregation_retains_scenario(simulat
         (2, "shock"): 16.0,
     }
 
-    summary = simulation_data.aggregate_accuracy(accuracy, across=["draw"]).to_df()
+    summary = accuracy.summary
     assert set(summary["scenario"]) == {"baseline", "shock"}
     assert summary.set_index("scenario").loc["baseline", "mse_mean"] == 2.5
     assert summary.set_index("scenario").loc["shock", "mse_mean"] == 8.5
     assert set(summary["n_draws"]) == {2}
+
+
+def test_changing_default_revision_applies_to_old_and_new_draws():
+    simulation = SimulationData(default_k=0, simulation_ids=("draw",), compute_levels=False)
+    forecasts = []
+    for draw in (1, 2):
+        if draw == 2:
+            simulation.default_k = 1
+        point = dict(draw=draw, date="2022-03-31", variable="y", metric="levels", frequency="Q")
+        simulation.add_outturns(
+            pd.DataFrame(
+                [
+                    dict(point, vintage_date="2022-06-30", value=101.0),
+                    dict(point, vintage_date="2022-09-30", value=105.0),
+                ]
+            )
+        )
+        forecasts.append(dict(point, source="model", vintage_date=point["date"], forecast_horizon=0, value=100.0))
+    simulation.add_forecasts(pd.DataFrame(forecasts), data_check=False)
+    simulation.filter(metrics=["levels"])
+    assert simulation.accuracy().by_draw["rmse"].tolist() == [5.0, 5.0]
+    assert simulation.bias().summary["bias_estimate_mean"].item() == 5.0
+    assert simulation.accuracy(k=0).by_draw["rmse"].tolist() == [1.0, 1.0]
 
 
 def test_custom_filter_can_select_a_simulation_path(simulation_data):
@@ -362,7 +468,7 @@ def test_scenario_labels_must_be_present(scenario):
 def test_conflicting_compute_levels_are_rejected_without_changes(compute_levels, operation):
     simulation = SimulationData(
         outturns_data=_outturns(),
-        forecasts_data=_forecasts().iloc[[0]],
+        forecasts_data=_forecasts(),
         outturn_vintages=False,
         compute_levels=compute_levels,
         data_check=False,
@@ -390,7 +496,7 @@ def test_conflicting_compute_levels_are_rejected_without_changes(compute_levels,
 def test_conflicting_forecast_identity_schemas_are_rejected_without_changes(labelled_first, operation):
     simulation = SimulationData(outturns_data=_outturns(), outturn_vintages=False)
     simulation.add_forecasts(
-        _forecasts().iloc[[0]].assign(model_label="small"),
+        _forecasts().assign(model_label="small"),
         extra_ids=["model_label"] if labelled_first else [],
         data_check=False,
     )

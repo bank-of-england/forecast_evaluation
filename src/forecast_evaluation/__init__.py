@@ -11,12 +11,12 @@ from .data import (
     DensityForecastData,
     ForecastData,
     NowcastData,
-    SimulationData,
     create_sample_forecasts,
     create_sample_nowcast_forecasts,
     create_sample_nowcast_outturns,
     create_sample_outturns,
 )
+from .data.SimulationData import SimulationData, SimulationResult
 from .data.utils import filter_fer_variables
 from .tests import (
     bias_analysis,
@@ -69,6 +69,7 @@ __all__ = [
     # Data classes
     "ForecastData",
     "SimulationData",
+    "SimulationResult",
     "NowcastData",
     "DensityForecastData",
     # Sample data functions

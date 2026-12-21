@@ -123,7 +123,7 @@ def test_accuracy_aggregation_matches_hand_calculated_path_statistics():
     baseline = summary.loc[summary["scenario"].eq("baseline")].iloc[0]
     shock = summary.loc[summary["scenario"].eq("shock")].iloc[0]
     assert baseline["mse_mean"] == 2.5
-    assert baseline["rmse_mean"] == 1.5
+    assert baseline["rmse"] == pytest.approx(np.sqrt(2.5))
     assert baseline["mean_abs_error_mean"] == 2.5
     assert baseline["rmedse_mean"] == 2.5
     assert baseline["n_paths"] == 2
@@ -134,8 +134,7 @@ def test_accuracy_aggregation_matches_hand_calculated_path_statistics():
 def test_accuracy_evaluation_uses_forecast_errors_and_bias_has_path_coefficients():
     simulation = _long_simulation()
 
-    accuracy = simulation.evaluate_accuracy(source="model", k=0)
-    accuracy_frame = accuracy.to_df()
+    accuracy_frame = simulation.evaluate_accuracy(source="model", k=0)
     assert set(accuracy_frame[["draw", "scenario"]].itertuples(index=False, name=None)) == set(SIMULATION_PATHS)
     assert accuracy_frame["n_observations"].eq(10).all()
     assert np.allclose(accuracy_frame["mean_abs_error"], 5.5)
@@ -143,9 +142,8 @@ def test_accuracy_evaluation_uses_forecast_errors_and_bias_has_path_coefficients
     assert np.allclose(accuracy_frame["rmse"], np.sqrt(np.mean(np.arange(1, 11, dtype=float) ** 2)))
 
     bias = simulation.evaluate(bias_analysis, source="model", variable="y", k=0, verbose=False)
-    bias_frame = bias.to_df()
-    assert len(bias_frame) == len(SIMULATION_PATHS)
-    assert np.allclose(bias_frame["bias_estimate"], 5.5)
+    assert len(bias) == len(SIMULATION_PATHS)
+    assert np.allclose(bias["bias_estimate"], 5.5)
 
     summary = simulation.aggregate_results(bias, across=["draw"])
     assert np.allclose(summary["bias_estimate_mean"], 5.5)
@@ -154,9 +152,7 @@ def test_accuracy_evaluation_uses_forecast_errors_and_bias_has_path_coefficients
 
 
 def test_bias_filter_selects_requested_source():
-    bias = _long_simulation().evaluate(bias_analysis, source="benchmark", variable="y", k=0, verbose=False)
-
-    result = bias.to_df()
+    result = _long_simulation().evaluate(bias_analysis, source="benchmark", variable="y", k=0, verbose=False)
     assert len(result) == len(SIMULATION_PATHS)
     assert result["source"].eq("benchmark").all()
     assert np.allclose(result["bias_estimate"], 3.5)
@@ -165,9 +161,9 @@ def test_bias_filter_selects_requested_source():
 def test_existing_regression_analysis_can_be_evaluated_per_path():
     result = _long_simulation().evaluate(weak_efficiency_analysis, source="model", variable="y", k=0, verbose=False)
 
-    assert isinstance(result, ForecastTestResult)
+    assert isinstance(result, pd.DataFrame)
     assert len(result) == len(SIMULATION_PATHS)
-    assert result.to_df()["n_observations"].eq(10).all()
+    assert result["n_observations"].eq(10).all()
 
 
 def test_explicit_aggregation_preserves_term_identity():
@@ -193,6 +189,8 @@ def test_explicit_aggregation_preserves_term_identity():
         "term",
         "n_paths",
         "n_draws",
+        "n_paths_expected",
+        "n_draws_expected",
         "estimate_mean",
         "estimate_se",
         "estimate_sd",
@@ -204,21 +202,28 @@ def test_explicit_aggregation_preserves_term_identity():
     }
 
 
-def test_aggregation_uses_equal_path_weight_and_does_not_derive_rmse():
+def test_aggregation_takes_root_after_equally_weighting_draw_mses():
     result = _accuracy_result_frame(
         values=[1.0, 9.0, 1.0, 9.0],
         rmse=[1.0, 3.0, 1.0, 3.0],
-        n_observations=[8, 2, 8, 2],
+        n_observations=[5, 5, 2, 2],
     )
 
     summary = _simulation().aggregate_accuracy(result, across=["draw"])
     baseline = summary.loc[summary["scenario"].eq("baseline")].iloc[0]
     assert baseline["mse_mean"] == 5.0
-    assert baseline["rmse_mean"] == 2.0
-    assert baseline["rmse_mean"] != np.sqrt(baseline["mse_mean"])
+    assert baseline["rmse"] == pytest.approx(np.sqrt(baseline["mse_mean"]))
+    assert "rmse_mean" not in summary.columns
     assert baseline["n_observations_total"] == 10.0
-    assert baseline["n_observations_min"] == 2.0
-    assert baseline["n_observations_max"] == 8.0
+    assert baseline["n_observations_min"] == baseline["n_observations_max"] == 5.0
+
+
+@pytest.mark.parametrize(("column", "value"), [("n_observations", 8), ("start_date", pd.Timestamp("2019-12-31"))])
+def test_precomputed_accuracy_rejects_different_reported_samples(column, value):
+    frame = _accuracy_result_frame(values=[1.0, 9.0, 1.0, 9.0])
+    frame.loc[1, column] = value
+    with pytest.raises(ValueError, match="matching observation counts and dates"):
+        _simulation().aggregate_accuracy(frame, across=["scenario", "draw"])
 
 
 def test_aggregation_without_simulation_ids_reports_paths_and_no_standard_error():
@@ -461,13 +466,11 @@ def test_empty_aggregation_preserves_typed_schema_and_attributes(result_type):
     empty_input = nonempty.iloc[:0].copy()
     empty = simulation.aggregate_accuracy(result_type(empty_input), across=["draw"])
 
-    populated_frame = populated.to_df() if isinstance(populated, ForecastTestResult) else populated
-    empty_frame = empty.to_df() if isinstance(empty, ForecastTestResult) else empty
-    assert empty_frame.columns.tolist() == populated_frame.columns.tolist()
-    assert empty_frame.dtypes.to_dict() == populated_frame.dtypes.to_dict()
-    assert empty_frame.attrs == populated_frame.attrs
-    if isinstance(empty, ForecastTestResult):
-        assert empty._metadata["contract"] == populated._metadata["contract"]
+    assert isinstance(empty, pd.DataFrame)
+    assert empty.columns.tolist() == populated.columns.tolist()
+    assert empty.dtypes.to_dict() == populated.dtypes.to_dict()
+    assert empty.attrs == populated.attrs
+    assert empty.attrs["contract"] == "compute_accuracy_statistics"
 
 
 def test_empty_known_evaluation_after_filter_does_not_call_analysis():
@@ -481,8 +484,8 @@ def test_empty_known_evaluation_after_filter_does_not_call_analysis():
         raise AssertionError("analysis should not run for an empty simulation")
 
     result = simulation.evaluate(compute_accuracy_statistics)
-    assert isinstance(result, ForecastTestResult)
-    assert result.to_df().empty
+    assert isinstance(result, pd.DataFrame)
+    assert result.empty
     assert not called
 
     result = simulation.evaluate(should_not_run)
@@ -493,8 +496,8 @@ def test_empty_known_evaluation_after_filter_does_not_call_analysis():
 
 def test_standard_errors_percentiles_and_coverage_are_hand_calculated():
     frame = _accuracy_result_frame(values=[1.0, 9.0, 4.0, 16.0])
-    frame.loc[1, "start_date"] = pd.Timestamp("2019-01-01")
-    frame.loc[1, "end_date"] = pd.Timestamp("2021-01-01")
+    frame.loc[frame["scenario"].eq("baseline"), "start_date"] = pd.Timestamp("2019-01-01")
+    frame.loc[frame["scenario"].eq("baseline"), "end_date"] = pd.Timestamp("2021-01-01")
     summary = _simulation().aggregate_accuracy(frame).set_index("scenario")
     baseline = summary.loc["baseline"]
     assert baseline["mse_se"] == pytest.approx(4.0)
@@ -513,8 +516,8 @@ def test_scenario_filtered_evaluation_and_empty_summary(analysis):
     result = simulation.evaluate(analysis, source="model", k=0)
     assert set(result["scenario"]) == {"shock"}
     assert len(result) == 2
-    assert "date_range" not in result._metadata
-    assert len(result._metadata["path_metadata"]) == 2
+    assert "date_range" not in result.attrs
+    assert len(result.attrs["path_metadata"]) == 2
     populated = simulation.aggregate_results(result)
     simulation.filter(custom_filter=lambda frame: frame.iloc[:0])
     empty = simulation.aggregate_results(simulation.evaluate(analysis, source="model", k=0))
@@ -527,11 +530,96 @@ def test_scenario_filtered_evaluation_and_empty_summary(analysis):
 
 def test_bias_contract_summarises_coefficients_not_diagnostics():
     result = _long_simulation().evaluate(bias_analysis, source="model", k=0)
-    result._df["bias_estimate"] = [1.0, 3.0, -2.0, 4.0]
-    result._df["p_value"] = [0.01, 0.99, 0.1, 0.8]
-    result._df["ci_lower"] = [-10.0, -20.0, -30.0, -40.0]
-    summary = _simulation().aggregate_results(result).to_df().set_index("scenario")
+    result["bias_estimate"] = [1.0, 3.0, -2.0, 4.0]
+    result["p_value"] = [0.01, 0.99, 0.1, 0.8]
+    result["ci_lower"] = [-10.0, -20.0, -30.0, -40.0]
+    summary = _simulation().aggregate_results(result).set_index("scenario")
     assert len(summary) == 2
     assert summary.loc["baseline", "bias_estimate_mean"] == 2.0
     assert summary.loc["baseline", "bias_estimate_se"] == 1.0
     assert not {"p_value", "ci_lower", "std_error", "hac_maxlags"}.intersection(summary.columns)
+
+
+@pytest.fixture
+def balanced_draws():
+    outturns, forecasts = [], []
+    for draw, error in [(1, 1.0), (2, -3.0)]:
+        for date in pd.date_range("2020-03-31", periods=2, freq="QE"):
+            outturn = dict(draw=draw, date=date, variable="y", metric="levels", frequency="Q", value=100.0)
+            outturns.append(outturn)
+            forecast = dict(outturn, vintage_date=date, source="model", forecast_horizon=0, value=100.0 - error)
+            forecasts.append(forecast)
+            forecasts.append(dict(forecast, source="second_model"))
+    simulation = SimulationData(
+        pd.DataFrame(outturns),
+        pd.DataFrame(forecasts),
+        simulation_ids=("draw",),
+        outturn_vintages=False,
+        compute_levels=False,
+        data_check=False,
+    )
+    simulation.filter(metrics=["levels"])
+    return simulation
+
+
+def test_simulation_accuracy_and_bias_on_balanced_draws(balanced_draws):
+    accuracy = balanced_draws.accuracy(source="model")
+    bias = balanced_draws.bias(source="model")
+
+    assert accuracy.by_draw.set_index("draw")["n_observations"].to_dict() == {1: 2, 2: 2}
+    assert accuracy.summary["rmse"].item() == pytest.approx(np.sqrt(5.0))
+    assert bias.by_draw.set_index("draw")["bias_estimate"].to_dict() == {1: 1.0, 2: -3.0}
+    assert bias.summary["bias_estimate_mean"].item() == -1.0
+    assert bias.summary["bias_estimate_se"].item() == 2.0
+
+
+@pytest.mark.parametrize(("analysis", "estimate"), [("accuracy", "mse"), ("bias", "bias_estimate")])
+def test_filter_rejects_removing_a_model_from_one_draw_but_can_remove_a_whole_draw(balanced_draws, analysis, estimate):
+    def remove_one_model(frame):
+        if "source" not in frame:
+            return frame
+        return frame.loc[~(frame["draw"].eq(2) & frame["source"].eq("second_model"))]
+
+    with pytest.raises(ValueError, match="forecast schedule.*draw.*2"):
+        balanced_draws.filter(custom_filter=remove_one_model)
+
+    result = getattr(balanced_draws, analysis)(source="second_model")
+    row = result.summary.iloc[0]
+    assert row["n_draws_expected"] == 2
+    assert row["n_draws"] == row[f"{estimate}_n"] == 2
+    assert row[f"{estimate}_n_missing"] == 0
+
+    balanced_draws.filter(custom_filter=lambda frame: frame.loc[frame["draw"].eq(1)])
+    filtered = getattr(balanced_draws, analysis)(source="second_model")
+    assert filtered.summary["n_draws_expected"].item() == 1
+    assert filtered.summary[f"{estimate}_n_missing"].item() == 0
+    assert pd.isna(filtered.summary[f"{estimate}_se"].item())
+
+
+def test_benchmark_ratios_pair_by_all_path_ids_before_aggregation():
+    outturns, forecasts = [], []
+    for draw, scenario, error, benchmark_error in [
+        (1, "base", 1, 2),
+        (2, "base", 6, 12),
+        (1, "shock", 2, 0),
+        (2, "shock", 4, 0),
+    ]:
+        outturn = dict(draw=draw, scenario=scenario, date="2022-03-31", variable="y", frequency="Q", value=100.0)
+        outturns.append(outturn)
+        forecast = dict(outturn, source="model", vintage_date=outturn["date"], forecast_horizon=0, value=100.0 - error)
+        forecasts.append(forecast)
+        forecasts.append(dict(forecast, source="benchmark", value=100.0 - benchmark_error))
+    simulation = SimulationData(
+        pd.DataFrame(outturns), pd.DataFrame(forecasts), outturn_vintages=False, data_check=False
+    )
+    simulation.filter(metrics=["levels"])
+    result = simulation.accuracy(source="model", benchmark_model="benchmark")
+    paired = result.by_draw.set_index(["scenario", "draw"])["rmse_to_benchmark"]
+    assert len(paired) == 4
+    assert paired.loc["base"].tolist() == [0.5, 0.5]
+    assert paired.loc["shock"].isna().all()
+    summary = result.summary.set_index("scenario")
+    assert summary.loc["base", "rmse_to_benchmark_mean"] == 0.5
+    assert summary.loc["shock", "rmse_to_benchmark_n_missing"] == 2
+    with pytest.raises(ValueError, match="before aggregating draws"):
+        simulation._pair_benchmark(result.summary, "benchmark")

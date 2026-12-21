@@ -2,17 +2,18 @@
 from .DensityForecastData import DensityForecastData
 from .ForecastData import ForecastData
 from .NowcastData import NowcastData
-from .SimulationData import SimulationData
 from .sample_data import (
     create_sample_forecasts,
     create_sample_nowcast_forecasts,
     create_sample_nowcast_outturns,
     create_sample_outturns,
 )
+from .SimulationData import SimulationData, SimulationResult
 
 __all__ = [
     "ForecastData",
     "SimulationData",
+    "SimulationResult",
     "NowcastData",
     "DensityForecastData",
     "create_sample_forecasts",
