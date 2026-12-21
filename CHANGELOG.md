@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.15](https://github.com/bank-of-england/forecast_evaluation/compare/v0.1.14...v0.1.15) (2026-12-21)
+
+
+### Bug Fixes
+
+* **plots:** separate OOS uncertainty series by metric and frequency ([213b0c6](https://github.com/bank-of-england/forecast_evaluation/commit/213b0c63fc406aee84cdaded8a7d99a7ed0d141b))
+* **plots:** separate OOS uncertainty series by metric and frequency ([94ce8a4](https://github.com/bank-of-england/forecast_evaluation/commit/94ce8a4eccdfb0353f1178adf2f55b0f2f234126))
+* **plots:** simplify OOS uncertainty legend labels ([6c2a2fb](https://github.com/bank-of-england/forecast_evaluation/commit/6c2a2fbbfe862c0e3869c585af35cdea74c32322))
+
+
+### Documentation
+
+* **notebook:** build walkthrough densities from out-of-sample errors ([25bdc80](https://github.com/bank-of-england/forecast_evaluation/commit/25bdc80b42f216bfc89750516c0b8be5ac6720f7))
+* **notebook:** clarify OOS density construction ([232182c](https://github.com/bank-of-england/forecast_evaluation/commit/232182c95bedfd17ef870fa1803eab81cd96b1d2))
+
 ## [0.1.14](https://github.com/bank-of-england/forecast_evaluation/compare/v0.1.13...v0.1.14) (2026-12-16)
 
 
