@@ -11,7 +11,13 @@ from scipy.interpolate import interp1d
 from scipy.stats import norm
 from tqdm import tqdm
 
-from forecast_evaluation.data.ForecastData import _UNSET, ForecastData, _atomic_state, _check_forecast_data
+from forecast_evaluation.data.ForecastData import (
+    _UNSET,
+    ForecastData,
+    _atomic_state,
+    _check_forecast_data,
+    _normalise_extra_ids,
+)
 from forecast_evaluation.density.fitting import ForecastDistributions, fit_quantile_densities
 
 # Outer quantile levels farther than this from 0 or 1 trigger the tail-clamping warning in sample_from_density.
@@ -189,7 +195,7 @@ class DensityForecastData(ForecastData):
                 numeric_quantiles.round(QUANTILE_DECIMALS),
             )
 
-        extra_ids = [column for column in extra_ids or [] if column != "quantile"]
+        extra_ids = [column for column in _normalise_extra_ids(extra_ids) or [] if column != "quantile"]
         with _atomic_state(self, *self._forecast_state):
             # Pass the backing table name because validation may align its id columns.
             df = self._validate_new_forecasts(
