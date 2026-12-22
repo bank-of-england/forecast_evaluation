@@ -108,7 +108,34 @@ def fd_no_vintages(outturns_no_vintages, forecasts) -> ForecastData:
 # -----------------------
 # Constructor Tests
 # -----------------------
+def test_clear_filter_preserves_level_conversion_for_each_forecast_batch(outturns_no_vintages, forecasts):
+    data = ForecastData(outturns_no_vintages, outturn_vintages=False, compute_levels=False)
+    growth = forecasts.iloc[[-1]].assign(
+        date="2024-12-31", vintage_date="2024-09-30", forecast_horizon=0, metric="pop", value=0.02
+    )
+    data.add_forecasts(growth, data_check=False)
+    data.add_forecasts(growth.assign(source="converted"), compute_levels=True, data_check=False)
+    before = data.forecasts.sort_values(["source", "metric"]).reset_index(drop=True)
+    assert set(before.loc[before["metric"] == "levels", "source"]) == {"converted"}
+    data.filter(metrics=["levels"])
+    data.clear_filter()
+    pd.testing.assert_frame_equal(data.forecasts.sort_values(["source", "metric"]).reset_index(drop=True), before)
+
+
 class TestConstructorNoVintages:
+    def test_pseudo_vintage_growth_keeps_its_snapshot_after_reset(self, outturns_no_vintages):
+        data = ForecastData(outturns_no_vintages, outturn_vintages=False)
+        data.create_pseudo_vintages(fill_to="2022-06-30")
+        before = data.outturns.query("metric == 'pop'").reset_index(drop=True)
+        assert not before.empty
+        data.clear_filter()
+        assert not data.outturn_vintages
+        pd.testing.assert_frame_equal(data.outturns.query("metric == 'pop'").reset_index(drop=True), before)
+
+        unrevised = ForecastData(outturns_no_vintages, outturn_vintages=False)
+        with pytest.raises(ValueError, match="Cannot merge synthetic vintage snapshots"):
+            unrevised.merge(data)
+
     def test_init_outturns_without_vintage_date_column(self, outturns_no_vintages, forecasts):
         """Outturns missing vintage_date and forecast_horizon columns should be accepted."""
         fd = ForecastData(

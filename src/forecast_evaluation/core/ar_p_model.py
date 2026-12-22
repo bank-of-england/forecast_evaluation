@@ -9,6 +9,7 @@ from tqdm import tqdm
 
 from forecast_evaluation.core.transformations import transform_forecast_to_levels, transform_series
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.data.utils import infer_last_observation_dates
 
 
@@ -80,7 +81,7 @@ def build_ar_p_model(
         raise ValueError(f"No outturn data available for variable '{variable}' and frequency '{frequency}'.")
 
     # Transform outturns depending on metric
-    df = transform_series(df, transform=metric, frequency=frequency)
+    df = transform_series(df, transform=metric, frequency=frequency, by_vintage=data._outturns_by_vintage)
 
     # Ensure date and vintage_date is in datetime format
     if "date" in df.columns:
@@ -109,14 +110,8 @@ def build_ar_p_model(
         fallback_outturns=df,
     )
 
-    if not data.outturn_vintages:
+    if not data._outturns_by_vintage:
         # --- No outturn vintages: create benchmark forecasts for each forecast vintage ---
-        if data._raw_forecasts is None or data._raw_forecasts.empty:
-            raise ValueError(
-                "Cannot build benchmark forecasts when outturn_vintages=False and no forecasts have been added. "
-                "Add forecasts first so that forecast vintage dates are available."
-            )
-
         # Get unique forecast vintage dates for this variable/frequency
         # Group by variable/metric/frequency only (no vintage_date in outturns)
         grouped = df.groupby(["variable", "metric", "frequency"])
@@ -128,7 +123,10 @@ def build_ar_p_model(
 
             for grp_vintage_date, last_observation_date in last_observation_dates.items():
                 try:
-                    available = group[group["date"] <= last_observation_date]
+                    available = group[
+                        (group["date"] <= last_observation_date)
+                        & (group["vintage_date"].isna() | (group["vintage_date"] <= grp_vintage_date))
+                    ]
 
                     if available.empty:
                         continue
@@ -660,6 +658,7 @@ def add_ar_p_forecasts(
     None
         The function modifies the ForecastData object in place by adding AR(p) forecasts.
     """
+    reject_simulation_input(data, "Use sim.add_benchmarks(models='AR', ...).")
     if variable is None:
         variables: list[str] | None = None
     else:
@@ -709,6 +708,7 @@ def add_ar_p_forecasts(
     ar_forecasts_in_levels = transform_forecast_to_levels(
         outturns=data._raw_outturns,
         forecasts=ar_forecasts,
+        outturn_vintages=data._outturns_by_vintage,
     )
 
     # Append AR(p) forecasts to existing forecasts

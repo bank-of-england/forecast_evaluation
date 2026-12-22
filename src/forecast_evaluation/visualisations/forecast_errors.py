@@ -7,6 +7,7 @@ import pandas as pd
 from scipy.stats import gaussian_kde
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.utils import clean_unique_id, filter_k
 from forecast_evaluation.visualisations.theme import create_themed_figure, set_integer_xaxis
 
@@ -49,6 +50,7 @@ def plot_forecast_errors(
     tuple or None
         If return_plot is True, returns (fig, ax). Otherwise, returns None.
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if frequency is not None:
@@ -148,6 +150,7 @@ def plot_forecast_errors_by_horizon(
     tuple or None
         If return_plot is True, returns (fig, ax). Otherwise, returns None.
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if frequency is not None:
@@ -283,6 +286,7 @@ def plot_forecast_error_density(
     tuple or None
         If return_plot is True, returns (fig, ax). Otherwise, returns None.
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if frequency is not None:

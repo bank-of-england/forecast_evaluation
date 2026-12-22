@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 
 from forecast_evaluation.core.outturns_revisions_table import create_outturn_revisions
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.utils import filter_k
 from forecast_evaluation.visualisations.theme import create_themed_figure
 
@@ -55,6 +56,7 @@ def plot_outturn_revisions(
     tuple or None
         If return_plot is True, returns (fig, ax). Otherwise, returns None.
     """
+    reject_simulation_input(data, "Simulated outturns have no revisions to plot.")
     if not data.outturn_vintages:
         raise ValueError(
             "Outturn revision plots require outturn vintages. Set outturn_vintages=True when creating ForecastData."
@@ -201,6 +203,7 @@ def plot_outturns(
     tuple or None
         If return_plot is True, returns (fig, ax). Otherwise, returns None.
     """
+    reject_simulation_input(data, "This plot selects outturn revisions; simulated outturns have only one release.")
     if not data.outturn_vintages:
         raise ValueError(
             "Outturn plots with vintage selection require outturn vintages. "

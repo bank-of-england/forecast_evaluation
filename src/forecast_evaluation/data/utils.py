@@ -304,7 +304,7 @@ def infer_last_observation_dates(
 
     raise ValueError(
         "Cannot infer last observation dates without supplied forecasts for "
-        f"variable '{variable}' and frequency '{frequency}'."
+        f"variable '{variable}' and frequency '{frequency}'. Add forecasts with vintage dates first."
     )
 
 

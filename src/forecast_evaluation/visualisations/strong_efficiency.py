@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Union
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.visualisations.theme import create_themed_figure
 
 if TYPE_CHECKING:
@@ -34,6 +35,7 @@ def plot_strong_efficiency(results: Union[pd.DataFrame, "TestResult"], return_pl
     # Extract DataFrame if TestResult object is passed
     if hasattr(results, "to_df"):
         results = results.to_df()
+    reject_simulation_input(results)
 
     # Filter out rows with missing data
     plot_df = results.dropna(subset=["ols_coefficient", "coeff_ci_lower", "coeff_ci_upper"]).copy()

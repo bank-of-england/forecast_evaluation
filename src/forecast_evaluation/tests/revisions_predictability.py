@@ -8,6 +8,7 @@ from statsmodels.regression.linear_model import OLS
 from statsmodels.tools import add_constant
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import ensure_consistent_date_range
 
@@ -158,6 +159,7 @@ def revision_predictability_analysis(
             stacklevel=2,
         )
 
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if data.uses_intra_period_vintages:

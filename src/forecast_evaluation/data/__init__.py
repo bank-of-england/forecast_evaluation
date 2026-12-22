@@ -9,9 +9,12 @@ from .sample_data import (
     create_sample_nowcast_outturns,
     create_sample_outturns,
 )
+from .SimulationData import SimulationData, SimulationResult
 
 __all__ = [
     "ForecastData",
+    "SimulationData",
+    "SimulationResult",
     "NowcastData",
     "DensityForecastData",
     "create_sample_density_forecasts",
