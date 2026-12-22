@@ -4,6 +4,8 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from forecast_evaluation._diagnostics import display_diagnostic
+
 _OUTTURN_KEY = ["variable", "frequency", "date", "vintage_date", "metric"]
 # Supplied pop/yoy values within this tolerance of the re-derived value are treated as equal.
 _DERIVED_RTOL = 1e-6
@@ -69,17 +71,46 @@ def transform_series(
     return df
 
 
+def _history_positions(dates, releases, origins, first_targets, periods):
+    """Find the last eligible observations in a single date-sorted series for each origin."""
+    undated = np.isnat(releases)
+    if undated.all():
+        ends = dates.searchsorted(origins)
+    elif not undated.any() and (releases[:-1] <= releases[1:]).all():
+        ends = np.minimum(dates.searchsorted(first_targets), releases.searchsorted(origins, side="right"))
+    else:
+        # A late or undated release can leave holes in the window. Check one origin at a time.
+        windows = [
+            np.flatnonzero(((releases <= origin) & (dates < target)) | (undated & (dates < origin)))[-periods:]
+            for origin, target in zip(origins, first_targets)
+        ]
+        return np.repeat(np.arange(len(origins)), [len(window) for window in windows]), np.concatenate(windows)
+
+    positions = ends[:, None] - np.arange(periods, 0, -1)
+    origin_rows, offsets = np.nonzero(positions >= 0)
+    return origin_rows, positions[origin_rows, offsets]
+
+
 def _unrevised_history(forecasts: pd.DataFrame, levels: pd.DataFrame, periods: int) -> pd.DataFrame:
-    """Return the known outturn history for each forecast origin, labelled with that origin."""
-    histories = []
-    for (variable, vintage), path in forecasts.groupby(["variable", "vintage_date"]):
-        series = levels[levels["variable"] == variable]
-        released = (series["vintage_date"] <= vintage) & (series["date"] < path["date"].min())
-        # With no release dates, ordinary forecasts use observations strictly before the vintage.
-        undated = series["vintage_date"].isna() & (series["date"] < vintage)
-        history = series[released | undated].nlargest(periods, "date")
-        histories.append(history.assign(vintage_date=vintage))
-    return pd.concat(histories) if histories else levels.iloc[:0]
+    """Return at most `periods` known outturns per origin without joining every origin to its whole history."""
+    origins = forecasts.groupby(["variable", "vintage_date"], as_index=False).agg(first_target=("date", "min"))
+    levels = levels.sort_values("date", kind="stable")
+    series = levels.groupby("variable", sort=False).indices
+    dates, releases = levels["date"].to_numpy(), levels["vintage_date"].to_numpy()
+    vintages, targets = origins["vintage_date"].to_numpy(), origins["first_target"].to_numpy()
+    level_rows, origin_rows = [], []
+    for variable, group in origins.groupby("variable", sort=False).indices.items():
+        if variable not in series:
+            continue
+        observations = series[variable]
+        selected_origins, selected_levels = _history_positions(
+            dates[observations], releases[observations], vintages[group], targets[group], periods
+        )
+        level_rows.append(observations[selected_levels])
+        origin_rows.append(group[selected_origins])
+    if not level_rows:
+        return levels.iloc[:0]
+    return levels.iloc[np.concatenate(level_rows)].assign(vintage_date=vintages[np.concatenate(origin_rows)])
 
 
 def prepare_forecasts(
@@ -496,7 +527,7 @@ def transform_forecast_to_levels(
             existing_level_groups.add(lookup_key)
 
         except Exception as e:
-            print(f"Skipping group {keys} due to error: {e}")
+            print(display_diagnostic(f"Skipping group {keys} due to error: {e}"))
 
     if transformed_forecasts:
         transformed_forecasts_df = pd.concat(transformed_forecasts, ignore_index=True)

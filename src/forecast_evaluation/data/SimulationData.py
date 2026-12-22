@@ -1,14 +1,19 @@
 import copy
+import re
+import warnings
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from typing import Any, Callable, Literal, Optional, Union
 
 import numpy as np
 import pandas as pd
 
-from forecast_evaluation.data.ForecastData import ForecastData, _fix_extra_columns, _validate_records
+from forecast_evaluation._diagnostics import diagnostic_formatter
+from forecast_evaluation.data.ForecastData import BENCHMARK_MODELS, ForecastData, _fix_extra_columns, _validate_records
 from forecast_evaluation.data.schema import FORECAST_REQUIRED_COLUMNS, OUTTURN_REQUIRED_COLUMNS
 from forecast_evaluation.utils import ensure_consistent_date_range, filter_k
 
@@ -119,7 +124,7 @@ def _summarise_estimate(series: pd.Series, expected: int, independent_draws: boo
 
 
 def reject_simulation_input(
-    data: object, guidance: str = "Use sim.iter_panels() for one path or sim.evaluate(...) for per-path statistics."
+    data: object, guidance: str = "Use sim.evaluate(...) for supported per-path statistics."
 ) -> None:
     """Keep single-series functions from treating simulation paths as observations."""
     if isinstance(data, pd.DataFrame):
@@ -158,19 +163,93 @@ def _draw_bias(panel: ForecastData, *, source, variable, k: int, same_date_range
     )
 
 
-def _observation_schedule(panel: ForecastData, table: str, kind: str) -> pd.Index:
-    frame = getattr(panel, table)
-    if frame.empty:
-        return pd.Index([])
+def _observation_columns(data: ForecastData, kind: str) -> list[str]:
     columns = ["variable", "frequency", "metric", "date"]
     if kind == "evaluation":
         columns.extend(["vintage_date_forecast", "vintage_date_outturn"])
     else:
         columns.append("vintage_date")
     if kind != "outturn":
-        columns.extend(["forecast_horizon", *(panel.id_columns or ["source"])])
-    # Keep repeated keys, but ignore values and input row order.
-    return pd.MultiIndex.from_frame(frame[columns].sort_values(columns))
+        columns.extend(["forecast_horizon", *(data.id_columns or ["source"])])
+    return columns
+
+
+def _split_variables(variables: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """Split each distinct internal variable once, not once per observation."""
+    names = pd.Series(variables.unique(), dtype=str)
+    parts = names.str.rsplit("@", n=1)
+    return variables.map(dict(zip(names, parts.str[0]))), variables.map(dict(zip(names, parts.str[1].astype(int))))
+
+
+class _StackedForecastData(ForecastData):
+    """Keep source matching and custom callbacks path-local, including filters invoked by analyses."""
+
+    def _apply_filter_with_standardized_columns(self, df, rename_cols, *, skipped=None, **criteria):
+        apply_filter = super()._apply_filter_with_standardized_columns
+        if df.empty or (criteria.get("sources") is None and criteria.get("custom_filter") is None):
+            return apply_filter(df, rename_cols, skipped=skipped, **criteria)
+
+        _, codes = _split_variables(df["variable"])
+        selected, skipped_by_path = [], []
+        for _, path in df.groupby(codes, sort=False):
+            missing = {}
+            selected.append(apply_filter(path, rename_cols, skipped=missing, **criteria))
+            skipped_by_path.append(missing)
+        if skipped is not None and all(skipped_by_path):
+            skipped.update(skipped_by_path[0])
+        return pd.concat(selected, ignore_index=True)
+
+
+@contextmanager
+def _path_diagnostics(paths: pd.MultiIndex, *tables: pd.DataFrame):
+    """Show the user's path identifiers rather than internal codes in core diagnostics."""
+
+    @lru_cache(maxsize=1)
+    def label_pattern():
+        names = {name.rsplit("@", 1)[0] for frame in tables if not frame.empty for name in frame["variable"].unique()}
+        return re.compile(
+            r"(?<!\w)(" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")@(\d+)\b"
+        )
+
+    def translate(message: str) -> str:
+        if "@" not in message:
+            return message
+
+        def path_label(match):
+            code = int(match[2])
+            if code >= len(paths):
+                return match[0]
+            path = dict(zip(paths.names, paths[code]))
+            path["draw"] = int(path["draw"])
+            return f"{match[1]} {path}"
+
+        return label_pattern().sub(path_label, message)
+
+    messages = []
+    token = diagnostic_formatter.set(translate)
+    try:
+        with warnings.catch_warnings(record=True) as messages:
+            yield
+    except (ValueError, RuntimeError, Warning) as error:
+        message = translate(str(error))
+        if message == str(error):
+            raise
+        raise type(error)(message) from None
+    finally:
+        diagnostic_formatter.reset(token)
+        for warning in messages:
+            warnings.warn(translate(str(warning.message)), warning.category, stacklevel=3)
+
+
+def _reject_conflicting_records(stored: pd.DataFrame, new: pd.DataFrame) -> None:
+    """Reject validated records already stored with a different value; identical repeats are allowed."""
+    if stored.empty or new.empty:
+        return
+    combined = pd.concat([stored.reindex(columns=new.columns), new], ignore_index=True).drop_duplicates()
+    metadata = [column for column in combined.columns if column != "value"]
+    conflicts = combined[combined.duplicated(metadata, keep=False)]
+    if not conflicts.empty:
+        raise ValueError(f"Duplicate records found with different values. Here are the duplicates:\n{conflicts}")
 
 
 class SimulationData:
@@ -191,12 +270,16 @@ class SimulationData:
         first_forecast_horizon: Optional[Union[int, dict[str, int]]] = None,
     ):
         self._simulation_ids = self._validate_simulation_ids(simulation_ids)
-        self._panels: dict[tuple[Any, ...], ForecastData] = {}
+        self._paths = pd.MultiIndex.from_arrays(
+            [pd.Series(dtype="int64" if col == "draw" else "object") for col in self._simulation_ids],
+            names=self._simulation_ids,
+        )
         self._has_filters = False
         if outturn_vintages:
             raise ValueError("Simulation outturns have one value per date; use ForecastData for revised outturns.")
-        self.default_k = ForecastData.default_k if default_k is None else default_k
-        self._first_forecast_horizon = first_forecast_horizon
+        self._data = _StackedForecastData(
+            outturn_vintages=False, default_k=default_k, first_forecast_horizon=first_forecast_horizon
+        )
         self._compute_levels = compute_levels
         self._extra_ids: Optional[list[str]] = None
 
@@ -233,13 +316,11 @@ class SimulationData:
     @property
     def default_k(self) -> int:
         """Outturn revision used by all paths unless an analysis supplies its own ``k``."""
-        return self._default_k
+        return self._data.default_k
 
     @default_k.setter
     def default_k(self, value: int) -> None:
-        self._default_k = value
-        for panel in self._panels.values():
-            panel.default_k = value
+        self._data.default_k = value
 
     @property
     def simulation_ids(self) -> list[str]:
@@ -247,17 +328,9 @@ class SimulationData:
         return self._simulation_ids.copy()
 
     @property
-    def panels(self) -> dict[tuple[Any, ...], ForecastData]:
-        """Return independent panel copies. Use the collection's methods to update a simulation."""
-        return {key: panel.copy() for key, panel in self._panels.items()}
-
-    @property
     def id_columns(self) -> Optional[list[str]]:
-        """Return the forecast identity columns shared by the panels."""
-        for panel in self._panels.values():
-            if panel.id_columns is not None:
-                return panel.id_columns.copy()
-        return None
+        """Return the forecast identity columns shared by all paths."""
+        return None if self._data.id_columns is None else self._data.id_columns.copy()
 
     @property
     def outturn_vintages(self) -> bool:
@@ -302,38 +375,21 @@ class SimulationData:
 
         return result
 
-    def _validate_panel_records(self, frame, panel, *, forecast, metric="levels", extra_ids=None):
+    @staticmethod
+    def _validate_batch(frame, *, forecast, metric="levels", extra_ids=()) -> pd.DataFrame:
+        """Validate encoded records so the forecast schema never coerces path identifiers."""
         frame = frame.copy()
         frame["metric"] = frame["metric"].fillna(metric) if "metric" in frame else metric
         if "vintage_date" not in frame:
             frame["vintage_date"] = pd.NaT
-        optional = ["metric"]
-        if forecast and extra_ids:
-            frame, extra_ids = _fix_extra_columns(frame, extra_ids)
-            if len(extra_ids) != len(set(extra_ids)) or set(extra_ids) & (
-                _RESERVED_SIMULATION_IDS | set(self._simulation_ids)
-            ):
-                raise ValueError(
-                    "Forecast extra_ids must be distinct from core and simulation columns after normalisation."
-                )
-            optional += extra_ids
         validated = _validate_records(
             frame,
             forecast=forecast,
-            optional_columns=optional,
+            optional_columns=["metric", *extra_ids],
             nullable_vintage=True,
         )
         if not forecast:
             validated["vintage_date"] = validated["date"]
-        elif validated["vintage_date"].isna().any():
-            self._fill_forecast_vintages(validated, panel, extra_ids or [])
-        stored = panel._raw_forecasts if forecast else panel._raw_outturns
-        if not stored.empty:
-            _validate_records(
-                pd.concat([stored.reindex(columns=validated.columns), validated], ignore_index=True),
-                forecast=forecast,
-                optional_columns=optional,
-            )
         return validated
 
     @staticmethod
@@ -385,105 +441,120 @@ class SimulationData:
 
         return values.map(exact_integer).astype("int64")
 
-    def _partition(self, df: pd.DataFrame) -> Iterable[tuple[tuple[Any, ...], pd.DataFrame]]:
-        grouped = df.groupby(self._simulation_ids, sort=False, dropna=False)
-        for key, group in grouped:
-            if not isinstance(key, tuple):
-                key = (key,)
-            yield tuple(key), group.drop(columns=self._simulation_ids).reset_index(drop=True)
+    def _encode(self, frame: pd.DataFrame, paths: pd.MultiIndex) -> pd.DataFrame:
+        if "variable" not in frame:
+            raise ValueError("Simulation data is missing required column 'variable'.")
+        variables = frame["variable"].astype("string")
+        if variables.isna().any() or variables.eq("").any():
+            raise ValueError("Simulation variable names must not be null or empty.")
+        if variables.str.contains("@", regex=False).any():
+            raise ValueError("Simulation variable names must not contain the reserved separator '@'.")
+        identifiers = pd.MultiIndex.from_frame(frame[self._simulation_ids])
+        codes = paths.get_indexer(identifiers)
+        if (codes < 0).any():
+            unknown = identifiers[codes < 0].unique().to_frame(index=False).to_dict("records")
+            raise ValueError(f"Simulation path has no outturns: {unknown}.")
+        encoded = frame.drop(columns=self._simulation_ids)
+        encoded["variable"] = variables + "@" + pd.Series(codes, index=frame.index).astype(str)
+        return encoded
 
-    def _new_panel(self) -> ForecastData:
-        return ForecastData(
-            compute_levels=self._compute_levels,
-            outturn_vintages=False,
-            default_k=self.default_k,
-            first_forecast_horizon=self._first_forecast_horizon,
-        )
+    def _decode(self, frame: pd.DataFrame, paths: pd.MultiIndex) -> pd.DataFrame:
+        if frame.empty:
+            ids = paths[:0].to_frame(index=False)
+            return pd.concat([ids, frame.reset_index(drop=True)], axis=1)
+        names, codes = _split_variables(frame["variable"])
+        ids = paths.take(codes).to_frame(index=False)
+        return pd.concat([ids, frame.assign(variable=names).reset_index(drop=True)], axis=1)
 
-    @staticmethod
-    def _active_panels(panels: dict[tuple, ForecastData]) -> Iterable[tuple[tuple, ForecastData]]:
-        return (
-            (key, panel)
-            for key, panel in panels.items()
-            if not (panel.outturns.empty and panel.forecasts.empty and panel.df.empty)
-        )
+    def _expand_variables(self, variables: str | Iterable[str] | None) -> list[str] | None:
+        if variables is None:
+            return None
+        names = [variables] if isinstance(variables, str) else list(variables)
+        if any("@" in name for name in names):
+            raise ValueError("Simulation variable names must not contain the reserved separator '@'.")
+        return [f"{name}@{code}" for name in names for code in range(len(self._paths))]
 
-    def _check_draw_schedules(self, panels: dict[tuple, ForecastData]) -> None:
+    def _active_paths(self, data: ForecastData, paths: pd.MultiIndex) -> pd.MultiIndex:
+        codes = {
+            int(name.rsplit("@", 1)[1])
+            for frame in (data.outturns, data.forecasts, data.df)
+            if not frame.empty
+            for name in frame["variable"].unique()
+        }
+        return paths.take(sorted(codes))
+
+    def _check_draw_schedules(self, data: ForecastData, paths: pd.MultiIndex) -> None:
+        """Compare supplied observation keys, independent of values, derived growth and row order."""
         draw_index = self._simulation_ids.index("draw")
-        references = {}
-        for key, panel in panels.items():
-            group = key[:draw_index] + key[draw_index + 1 :]
-            draw = key[draw_index]
-            for table, kind in (("_raw_outturns", "outturn"), ("_raw_forecasts", "forecast")):
-                schedule = _observation_schedule(panel, table, kind)
-                reference_draw, expected = references.setdefault((group, kind), (draw, schedule))
-                if schedule.equals(expected):
-                    continue
-                path = dict(zip(self._simulation_ids, key))
-                message = (
-                    f"Mismatched {kind} schedule for {path}: found {len(schedule)}, expected {len(expected)} "
-                    f"as in draw {reference_draw}. Draws must have the same number of observations and matching keys."
-                )
-                if len(schedule) == len(expected):
-                    missing = expected.difference(schedule, sort=False)
-                    if len(missing):
-                        message += f" Missing key: {dict(zip(expected.names, missing[0]))}."
-                raise ValueError(message)
-
-    def _check_filtered_schedules(self, panels: dict[tuple, ForecastData], originals=None) -> None:
-        """A filter must make the same selection wherever an observation exists on both paths."""
-        draw_index = self._simulation_ids.index("draw")
-        selections = {}
-        for key, panel in self._active_panels(panels):
-            group = key[:draw_index] + key[draw_index + 1 :]
-            if originals is None:
-                # Updates to a filtered collection can introduce panels or restore previously hidden rows.
-                original = panel.copy()
-                original.clear_filter()
-            else:
-                original = originals[key]
-            for table, kind in (("outturns", "outturn"), ("forecasts", "forecast"), ("df", "evaluation")):
-                available = _observation_schedule(original, table, kind)
-                retained = _observation_schedule(panel, table, kind)
-                if available.empty and retained.empty:
-                    continue
-                available_counts = available.value_counts(sort=False)
-                counts = retained.value_counts(sort=False).reindex(available_counts.index, fill_value=0)
-                path = dict(zip(self._simulation_ids, key))
-                if counts.sum() != len(retained) or (counts > available_counts).any():
-                    raise ValueError(
-                        f"A filter can only select existing observations from the {kind} schedule for {path}."
+        for frame, kind in ((data._raw_outturns, "outturn"), (data._raw_forecasts, "forecast")):
+            if frame.empty or len(paths) < 2:
+                continue
+            columns = _observation_columns(data, kind)
+            names, codes = _split_variables(frame["variable"])
+            keys = frame[columns].assign(variable=names)
+            key_codes = keys.groupby(columns, sort=False, dropna=False).ngroup()
+            schedules = key_codes.groupby(codes, sort=False).agg(frozenset)
+            references = {}
+            for code, path in enumerate(paths):
+                group = path[:draw_index] + path[draw_index + 1 :]
+                schedule = schedules.get(code, frozenset())
+                reference_draw, expected = references.setdefault(group, (path[draw_index], schedule))
+                if schedule != expected:
+                    message = (
+                        f"Mismatched {kind} schedule for {dict(zip(self._simulation_ids, path))}: "
+                        f"found {len(schedule)}, expected {len(expected)} as in draw {reference_draw}."
                     )
-                previous = selections.get((group, kind))
-                if previous is not None:
-                    shared = counts.index.intersection(previous.index, sort=False)
-                    if not counts.loc[shared].equals(previous.loc[shared]):
-                        raise ValueError(
-                            f"Mismatched {kind} schedule for {path}: the filter selects different observations."
-                        )
-                    counts = pd.concat([previous, counts.loc[~counts.index.isin(previous.index)]])
-                selections[group, kind] = counts
+                    missing = expected - schedule
+                    if missing:
+                        message += f" Missing key: {keys.loc[key_codes.eq(min(missing))].iloc[0].to_dict()}."
+                    raise ValueError(message)
 
-    def _replace_panels(self, panels: dict[tuple, ForecastData], *, has_filters: bool | None = None) -> None:
-        if has_filters is None:
-            has_filters = self._has_filters
-        if len(panels) > 1:
-            self._check_draw_schedules(panels)
-            if has_filters:
-                self._check_filtered_schedules(panels)
-        self._panels = panels
-        self._has_filters = has_filters
+    def _check_filtered_schedules(self, data: ForecastData, original: ForecastData, paths: pd.MultiIndex) -> None:
+        """Compare selections among active draws only where both had the observation before filtering."""
+        active = self._active_paths(data, paths)
+        for table, kind in (("outturns", "outturn"), ("forecasts", "forecast"), ("df", "evaluation")):
+            before, after = getattr(original, table), getattr(data, table)
+            if before.empty and after.empty:
+                continue
+            columns = _observation_columns(data, kind)
+            available = self._decode(before[columns], paths)
+            available = available.loc[pd.MultiIndex.from_frame(available[self._simulation_ids]).isin(active)]
+            available = available.value_counts(sort=False, dropna=False)
+            retained = self._decode(after[columns], paths).value_counts(sort=False, dropna=False)
+            counts = retained.reindex(available.index, fill_value=0)
+            if counts.sum() != len(after) or (counts > available).any():
+                raise ValueError(f"A filter can only select existing observations from the {kind} schedule.")
+            shared = [col for col in counts.index.names if col != "draw"]
+            differs = counts != counts.groupby(level=shared, sort=False, dropna=False).transform("first")
+            if differs.any():
+                path = dict(zip(self._simulation_ids, counts.index[differs][0]))
+                raise ValueError(f"Mismatched {kind} schedule for {path}: the filter selects different observations.")
+
+    def _check_update(self, data: ForecastData) -> None:
+        self._check_draw_schedules(data, self._paths)
+        if self._has_filters:
+            original = copy.copy(data)
+            with _path_diagnostics(self._paths, data._raw_outturns, data._raw_forecasts):
+                original.clear_filter()
+            self._check_filtered_schedules(data, original, self._paths)
 
     def add_outturns(self, df: pd.DataFrame, *, metric: Literal["levels", "pop", "yoy"] = "levels") -> None:
         """Add unrevised simulation outturns, setting each vintage to its observation date."""
         normalised = self._normalise_frame(df, forecast=False)
-        panels = self.panels
-        for key, panel_df in self._partition(normalised):
-            panel = panels.setdefault(key, self._new_panel())
-            panel_df = self._validate_panel_records(panel_df, panel, forecast=False, metric=metric)
-            panel.add_outturns(panel_df, metric=metric)
-            panel.clear_filter()
-        self._replace_panels(panels)
+        paths = self._paths.union(pd.MultiIndex.from_frame(normalised[self._simulation_ids]).unique(), sort=False)
+        encoded = self._encode(normalised, paths)
+        # ForecastData updates replace tables. Stage them on a shallow copy until all checks pass.
+        data = copy.copy(self._data)
+        with _path_diagnostics(paths, data._raw_outturns, encoded):
+            encoded = self._validate_batch(encoded, forecast=False, metric=metric)
+            if encoded.empty:
+                return
+            _reject_conflicting_records(data._raw_outturns, encoded)
+            data.add_outturns(encoded, metric=metric)
+            if not self._data._raw_outturns.empty:
+                data.clear_filter()
+        self._check_draw_schedules(data, paths)
+        self._data, self._paths, self._has_filters = data, paths, False
 
     def add_forecasts(
         self,
@@ -516,49 +587,36 @@ class SimulationData:
             extra_ids = list(self._extra_ids or [])
         if self._extra_ids is not None and extra_ids != self._extra_ids:
             raise ValueError("Forecast extra_ids must match the existing simulation forecast identity columns.")
-
-        keys = list(self._partition(normalised))
-        unknown = [key for key, _ in keys if key not in self._panels]
-        if unknown:
-            details = [dict(zip(self._simulation_ids, key)) for key in unknown]
-            raise ValueError(f"Forecast path has no outturns: {details}.")
-
-        panels = self.panels
-        for key, panel_df in keys:
-            panel_df = self._validate_panel_records(
-                panel_df,
-                panels[key],
-                forecast=True,
-                metric=metric,
-                extra_ids=extra_ids,
+        if len(extra_ids) != len(set(extra_ids)) or set(extra_ids) & (
+            _RESERVED_SIMULATION_IDS | set(self._simulation_ids)
+        ):
+            raise ValueError(
+                "Forecast extra_ids must be distinct from core and simulation columns after normalisation."
             )
-            forecast_options = {
-                "extra_ids": extra_ids,
-                "metric": metric,
-                "compute_levels": compute_levels,
-                "data_check": data_check,
-            }
-            if first_forecast_horizon is not _UNSET:
-                forecast_options["first_forecast_horizon"] = first_forecast_horizon
-            panels[key].add_forecasts(panel_df, **forecast_options)
-        self._replace_panels(panels)
-        if keys:
-            self._extra_ids = extra_ids.copy()
 
-    def iter_panels(self):
-        """Yield active path keys and independent panel copies in insertion order."""
-        for key, panel in self._active_panels(self._panels):
-            yield key, panel.copy()
-
-    def _tag(self, frame: pd.DataFrame, key: tuple[Any, ...]) -> pd.DataFrame:
-        tagged = frame.copy()
-        for identifier, value in reversed(list(zip(self._simulation_ids, key))):
-            tagged.insert(0, identifier, value)
-        return tagged
+        encoded = self._encode(normalised, self._paths)
+        forecast_options = {
+            "extra_ids": extra_ids,
+            "metric": metric,
+            "compute_levels": compute_levels,
+            "data_check": data_check,
+        }
+        if first_forecast_horizon is not _UNSET:
+            forecast_options["first_forecast_horizon"] = first_forecast_horizon
+        data = copy.copy(self._data)
+        with _path_diagnostics(self._paths, data._raw_outturns, encoded):
+            encoded = self._validate_batch(encoded, forecast=True, metric=metric, extra_ids=extra_ids)
+            if encoded.empty:
+                return
+            if encoded["vintage_date"].isna().any():
+                self._fill_forecast_vintages(encoded, data, extra_ids)
+            _reject_conflicting_records(data._raw_forecasts, encoded)
+            data.add_forecasts(encoded, **forecast_options)
+        self._check_update(data)
+        self._data, self._extra_ids = data, extra_ids.copy()
 
     def _combined(self, attribute: str) -> pd.DataFrame:
-        frames = [self._tag(getattr(panel, attribute), key) for key, panel in self._panels.items()]
-        combined = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=self._simulation_ids)
+        combined = self._decode(getattr(self._data, attribute), self._paths)
         combined.attrs["simulation_ids"] = self.simulation_ids
         return combined
 
@@ -578,42 +636,57 @@ class SimulationData:
         return self._combined("df")
 
     def evaluate(self, analysis: Callable[..., Any], **kwargs: Any) -> pd.DataFrame:
-        """Return a tagged table of estimates, running the analysis independently on each active path."""
-        from forecast_evaluation.tests.accuracy import compute_accuracy_statistics
-        from forecast_evaluation.tests.bias import bias_analysis
+        """Run a supported variable-by-variable analysis once, returning estimates with their path IDs."""
+        from forecast_evaluation.tests import (
+            bias_analysis,
+            compute_accuracy_statistics,
+            diebold_mariano_table,
+            forecast_errors_correlation_analysis,
+            revision_predictability_analysis,
+            revisions_errors_correlation_analysis,
+            weak_efficiency_analysis,
+        )
         from forecast_evaluation.tests.results import TestResult
 
-        results = []
+        supported = (
+            _draw_bias,
+            compute_accuracy_statistics,
+            bias_analysis,
+            weak_efficiency_analysis,
+            diebold_mariano_table,
+            forecast_errors_correlation_analysis,
+            revision_predictability_analysis,
+            revisions_errors_correlation_analysis,
+        )
+        if not any(analysis is function for function in supported):
+            name = getattr(analysis, "__name__", type(analysis).__name__)
+            raise ValueError(
+                f"SimulationData.evaluate does not support {name}. Only known analyses that work variable by "
+                "variable can run on stacked paths. For other analyses, build a ForecastData for one path."
+            )
+        options = kwargs.copy()
+        if "variable" in options:
+            options["variable"] = self._expand_variables(options["variable"])
         path_metadata = []
-        expected_paths = []
+        expected_paths = self._active_paths(self._data, self._paths).tolist()
         contract = None
         if analysis is _draw_bias:
             contract = "simulation_bias"
         elif analysis in (compute_accuracy_statistics, bias_analysis):
             contract = analysis.__name__
-        returns_test_result = None
-        for key, panel in self.iter_panels():
-            expected_paths.append(key)
-            if contract and panel.df.empty:
-                continue
-            try:
-                result = analysis(panel, **kwargs)
-            except Exception as error:
-                path = dict(zip(self._simulation_ids, key))
-                raise RuntimeError(f"Analysis failed for simulation path {path}: {error}") from error
-            if not isinstance(result, (TestResult, pd.DataFrame)):
-                raise TypeError(f"Analysis must return a TestResult or DataFrame; path: {key}.")
-            wrapped = isinstance(result, TestResult)
-            if returns_test_result is not None and returns_test_result != wrapped:
-                raise TypeError(f"Analysis must return the same result type on every path; path: {key}.")
-            returns_test_result = wrapped
-            if wrapped:
-                path_metadata.append({"path": dict(zip(self._simulation_ids, key)), **copy.deepcopy(result._metadata)})
-            frame = result.to_df() if wrapped else result
-            if not frame.empty or contract is None:
-                results.append(self._tag(frame, key))
 
-        combined = pd.concat(results, ignore_index=True) if results else self._empty_evaluation(contract)
+        combined = self._empty_evaluation(contract)
+        sample = self._data.forecasts if analysis is revision_predictability_analysis else self._data.df
+        if not sample.empty:
+            with _path_diagnostics(self._paths, sample):
+                result = analysis(self._data, **options)
+            frame = result.to_df() if isinstance(result, TestResult) else result
+            if not frame.empty or contract is None:
+                combined = self._decode(frame, self._paths)
+            if isinstance(result, TestResult):
+                # Whole-table filters and date ranges are not path metadata.
+                shared = {k: v for k, v in result._metadata.items() if k not in ("filters", "date_range")}
+                path_metadata = [{"path": dict(zip(self._simulation_ids, path)), **shared} for path in expected_paths]
         combined.attrs = {
             "test_name": contract,
             "parameters": kwargs,
@@ -637,7 +710,7 @@ class SimulationData:
 
     def evaluate_accuracy(self, **kwargs: Any) -> pd.DataFrame:
         """Run ``compute_accuracy_statistics`` independently for every path."""
-        from forecast_evaluation.tests.accuracy import compute_accuracy_statistics
+        from forecast_evaluation.tests import compute_accuracy_statistics
 
         return self.evaluate(compute_accuracy_statistics, **kwargs)
 
@@ -873,7 +946,7 @@ class SimulationData:
         if "expected_paths" in frame.attrs:
             paths.update(frame.attrs["expected_paths"])
         else:
-            paths.update(key for key, _ in self._active_panels(self._panels))
+            paths.update(self._active_paths(self._data, self._paths))
         indices = [self._simulation_ids.index(identifier) for identifier in retained_ids]
         draw_index = self._simulation_ids.index("draw")
         draws = defaultdict(list)
@@ -904,46 +977,65 @@ class SimulationData:
         frequencies: Optional[Union[str, list[str]]] = None,
         custom_filter: Optional[Callable[[pd.DataFrame], pd.DataFrame]] = None,
     ) -> None:
-        """Apply ordinary filters to every panel, including tagged custom filters."""
-        panels = self.panels
-        for key, panel in panels.items():
-            panel_filter = None
-            if custom_filter is not None:
+        """Filter each path independently. Custom filters receive ordinary variable names and path IDs."""
+        if self._paths.empty:
+            return
 
-                def panel_filter(frame, key=key, custom_filter=custom_filter):
-                    tagged = self._tag(frame, key)
-                    filtered = custom_filter(tagged)
-                    return filtered.drop(columns=self._simulation_ids, errors="ignore")
+        def filter_decoded(frame):
+            if frame.empty:
+                return frame
+            decoded = self._decode(frame, self._paths)
+            path = decoded[self._simulation_ids].iloc[0].copy()
+            filtered = custom_filter(decoded)
+            if not isinstance(filtered, pd.DataFrame) or not set(self._simulation_ids + ["variable"]) <= set(filtered):
+                raise ValueError("A custom filter must return a DataFrame retaining variable and the simulation IDs.")
+            if not filtered[self._simulation_ids].eq(path).all(axis=None):
+                raise ValueError("A custom filter can only select existing observations from its own path.")
+            return self._encode(filtered, self._paths)
 
-            panel.filter(
+        data = copy.copy(self._data)
+        with _path_diagnostics(self._paths, data.outturns, data.forecasts):
+            data.filter(
                 start_date=start_date,
                 end_date=end_date,
                 start_vintage=start_vintage,
                 end_vintage=end_vintage,
-                variables=variables,
+                variables=self._expand_variables(variables),
                 metrics=metrics,
                 sources=sources,
                 frequencies=frequencies,
-                custom_filter=panel_filter,
+                custom_filter=filter_decoded if custom_filter is not None else None,
             )
-        self._check_filtered_schedules(panels, originals=self._panels)
-        self._panels = panels
+        self._check_filtered_schedules(data, self._data, self._paths)
+        self._data = data
         self._has_filters = True
 
     def clear_filter(self) -> None:
-        """Restore every panel to its raw, unfiltered data."""
-        panels = self.panels
-        for panel in panels.values():
-            panel.clear_filter()
-        self._panels = panels
+        """Rebuild the unfiltered simulation tables from the supplied data."""
+        if not self._paths.empty:
+            data = copy.copy(self._data)
+            with _path_diagnostics(self._paths, data._raw_outturns, data._raw_forecasts):
+                data.clear_filter()
+            self._data = data
         self._has_filters = False
 
-    def add_benchmarks(self, *args: Any, **kwargs: Any) -> None:
-        """Add benchmark forecasts independently to every path."""
-        panels = self.panels
-        for panel in panels.values():
-            panel.add_benchmarks(*args, **kwargs)
-        self._replace_panels(panels)
+    def add_benchmarks(
+        self,
+        models: str | list[str] = BENCHMARK_MODELS,
+        variables: str | Iterable[str] | None = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> None:
+        """Add benchmark forecasts for the requested variables, using each path's own history."""
+        if self._paths.empty:
+            return
+        data = copy.copy(self._data)
+        with _path_diagnostics(self._paths, data._raw_outturns):
+            data.add_benchmarks(models, self._expand_variables(variables), *args, **kwargs)
+        self._check_update(data)
+        self._data = data
+        if data.id_columns is not None:
+            self._extra_ids = data._extra_ids
 
     def create_pseudo_vintages(self, *args: Any, **kwargs: Any) -> None:
         """Simulated observations have one release and cannot be expanded into revisions."""
@@ -961,26 +1053,48 @@ class SimulationData:
             raise ValueError("Cannot merge SimulationData instances with different default_k settings.")
         if self._extra_ids is not None and other._extra_ids is not None and self._extra_ids != other._extra_ids:
             raise ValueError("Cannot merge SimulationData instances with different forecast extra_ids.")
-        next_extra_ids = self._extra_ids
-        if next_extra_ids is None and other._extra_ids is not None:
-            next_extra_ids = other._extra_ids.copy()
-        panels = self.panels
-        for key, panel in other._panels.items():
-            if key not in panels:
-                panels[key] = panel.copy()
-            else:
-                self._validate_panel_records(panel._raw_outturns, panels[key], forecast=False)
-                if not panel._raw_forecasts.empty:
-                    self._validate_panel_records(
-                        panel._raw_forecasts,
-                        panels[key],
-                        forecast=True,
-                        extra_ids=other._extra_ids,
-                    )
-                panels[key].merge(panel, compute_levels=self._compute_levels)
-                panels[key].clear_filter()
-        self._replace_panels(panels, has_filters=self._has_filters or other._has_filters)
-        self._extra_ids = next_extra_ids
+        if other._paths.empty:
+            return
+        paths = self._paths.union(other._paths, sort=False)
+        incoming = copy.copy(other._data)
+        for attr in ("_raw_outturns", "_raw_forecasts"):
+            frame = getattr(incoming, attr)
+            if not frame.empty:
+                setattr(incoming, attr, self._encode(other._decode(frame, other._paths), paths))
+        data = copy.copy(self._data)
+        with _path_diagnostics(paths, data._raw_outturns, incoming._raw_outturns, incoming._raw_forecasts):
+            _reject_conflicting_records(data._raw_outturns, incoming._raw_outturns)
+            _reject_conflicting_records(data._raw_forecasts, incoming._raw_forecasts)
+            data.merge(incoming, compute_levels=self._compute_levels)
+            data.clear_filter()
+        self._check_draw_schedules(data, paths)
+        # Only overlapping paths gain observations. Keep existing views of untouched paths.
+        original = copy.copy(data)
+        has_filters = False
+        for collection, other_paths in ((self, other._paths), (other, self._paths)):
+            if not collection._has_filters:
+                continue
+            untouched = collection._paths.difference(other_paths, sort=False)
+            if untouched.empty:
+                continue
+            has_filters = True
+            for attr in ("_outturns", "_forecasts", "_main_table"):
+                full = getattr(data, attr)
+                if full.empty:
+                    continue
+                visible = getattr(collection._data, attr)
+                _, codes = _split_variables(full["variable"])
+                frames = [full.loc[~codes.isin(paths.get_indexer(untouched))]]
+                if not visible.empty:
+                    _, codes = _split_variables(visible["variable"])
+                    selected = visible.loc[codes.isin(collection._paths.get_indexer(untouched))]
+                    frames.append(self._encode(collection._decode(selected, collection._paths), paths))
+                setattr(data, attr, pd.concat(frames, ignore_index=True))
+        if has_filters:
+            self._check_filtered_schedules(data, original, paths)
+        self._data, self._paths, self._has_filters = data, paths, has_filters
+        if other._extra_ids is not None:
+            self._extra_ids = other._extra_ids.copy()
 
     def copy(self) -> "SimulationData":
         """Return an independent deep copy."""

@@ -16,6 +16,8 @@ from .data import (
     create_sample_nowcast_forecasts,
     create_sample_nowcast_outturns,
     create_sample_outturns,
+    create_sample_simulation_forecasts,
+    create_sample_simulation_outturns,
 )
 from .data.SimulationData import SimulationData, SimulationResult
 from .data.utils import filter_fer_variables
@@ -96,6 +98,8 @@ __all__ = [
     "create_sample_nowcast_forecasts",
     "create_sample_nowcast_outturns",
     "create_sample_outturns",
+    "create_sample_simulation_forecasts",
+    "create_sample_simulation_outturns",
     # Test/analysis functions
     "bias_analysis",
     "blanchard_leigh_horizon_analysis",

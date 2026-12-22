@@ -4,6 +4,7 @@ from typing import Literal, Optional
 import pandas as pd
 from tqdm import tqdm
 
+from forecast_evaluation._diagnostics import display_diagnostic
 from forecast_evaluation.core.transformations import transform_forecast_to_levels, transform_series
 from forecast_evaluation.data import ForecastData
 from forecast_evaluation.data.SimulationData import reject_simulation_input
@@ -93,7 +94,9 @@ def build_random_walk_model(
         grouped = df.groupby(["variable", "metric", "frequency"])
 
         for (grp_variable, grp_metric, grp_frequency), group in tqdm(
-            grouped, desc=f"Building random walk model for {variable} ({frequency})", disable=not show_progress
+            grouped,
+            desc=f"Building random walk model for {display_diagnostic(variable)} ({frequency})",
+            disable=not show_progress,
         ):
             group = group.sort_values("date")
 
@@ -133,7 +136,7 @@ def build_random_walk_model(
                         )
 
                 except Exception as e:
-                    print(f"Skipping vintage {vintage_date} for {grp_variable} due to error: {e}")
+                    print(display_diagnostic(f"Skipping vintage {vintage_date} for {grp_variable} due to error: {e}"))
     else:
         # --- Standard path: outturn vintages available ---
         grouped = df.groupby(["variable", "metric", "frequency", "vintage_date"])

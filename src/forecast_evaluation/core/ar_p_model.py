@@ -7,6 +7,7 @@ from scipy import stats
 from scipy.optimize import minimize
 from tqdm import tqdm
 
+from forecast_evaluation._diagnostics import display_diagnostic
 from forecast_evaluation.core.transformations import transform_forecast_to_levels, transform_series
 from forecast_evaluation.data import ForecastData
 from forecast_evaluation.data.SimulationData import reject_simulation_input
@@ -117,7 +118,9 @@ def build_ar_p_model(
         grouped = df.groupby(["variable", "metric", "frequency"])
 
         for (grp_variable, grp_metric, grp_frequency), group in tqdm(
-            grouped, desc=f"Building AR(p) model for {variable} ({frequency})", disable=not show_progress
+            grouped,
+            desc=f"Building AR(p) model for {display_diagnostic(variable)} ({frequency})",
+            disable=not show_progress,
         ):
             group = group.sort_values("date")
 
@@ -187,7 +190,11 @@ def build_ar_p_model(
                         )
 
                 except Exception as e:
-                    print(f"Skipping vintage {grp_vintage_date} for {grp_variable}, {grp_frequency} due to error: {e}")
+                    print(
+                        display_diagnostic(
+                            f"Skipping vintage {grp_vintage_date} for {grp_variable}, {grp_frequency} due to error: {e}"
+                        )
+                    )
                     continue
     else:
         # --- Standard path: outturn vintages available ---

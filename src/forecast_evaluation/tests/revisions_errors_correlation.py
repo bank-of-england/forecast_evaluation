@@ -6,6 +6,7 @@ from statsmodels.regression.linear_model import OLS, RegressionResultsWrapper
 from statsmodels.tools import add_constant
 
 from forecast_evaluation._compat import accept_forecast_horizon_kwarg
+from forecast_evaluation._diagnostics import display_diagnostic
 from forecast_evaluation.core.revisions_table import create_revision_dataframe
 from forecast_evaluation.data import ForecastData
 from forecast_evaluation.data.SimulationData import reject_simulation_input
@@ -244,7 +245,11 @@ def revisions_errors_correlation_analysis(
                 "hac_maxlags": results.cov_kwds["maxlags"],
             }
         except Exception as e:
-            print(f"Failed regression for variable={variable}, source={source}, metric={metric}, h={horizon}: {e}")
+            print(
+                display_diagnostic(
+                    f"Failed regression for variable={variable}, source={source}, metric={metric}, h={horizon}: {e}"
+                )
+            )
 
     # Convert results list to DataFrame
     results_df = pd.DataFrame(results_list)

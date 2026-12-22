@@ -8,6 +8,8 @@ from .sample_data import (
     create_sample_nowcast_forecasts,
     create_sample_nowcast_outturns,
     create_sample_outturns,
+    create_sample_simulation_forecasts,
+    create_sample_simulation_outturns,
 )
 from .SimulationData import SimulationData, SimulationResult
 
@@ -22,4 +24,6 @@ __all__ = [
     "create_sample_nowcast_forecasts",
     "create_sample_nowcast_outturns",
     "create_sample_outturns",
+    "create_sample_simulation_forecasts",
+    "create_sample_simulation_outturns",
 ]

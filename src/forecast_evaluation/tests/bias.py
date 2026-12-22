@@ -7,6 +7,7 @@ import statsmodels.api as sm
 from statsmodels.regression.linear_model import OLS, RegressionResultsWrapper
 
 from forecast_evaluation._compat import accept_forecast_horizon_kwarg
+from forecast_evaluation._diagnostics import display_diagnostic
 from forecast_evaluation.data import ForecastData
 from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
@@ -134,7 +135,7 @@ def evaluate_bias(
     p_value = results.pvalues.iloc[0]
 
     if verbose:
-        print(f"\nBias test for {variable} from {source}")
+        print(f"\nBias test for {display_diagnostic(variable)} from {source}")
         print(f"Average Forecast Error: {bias:.4f}")
         print(f"P-value: {p_value:.4f}")
         print(f"Conclusion: {'Biased' if p_value < 0.05 else 'Unbiased'} forecasts")

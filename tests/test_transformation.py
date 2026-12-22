@@ -1,6 +1,31 @@
 import pandas as pd
+import pytest
 
 import forecast_evaluation as fe
+from forecast_evaluation.core.transformations import _unrevised_history
+
+
+@pytest.mark.parametrize(
+    ("releases", "expected"),
+    [
+        ([None] * 5, [[1, 2], [3, 4]]),
+        (["2020-02-29", "2020-03-31", "2020-04-30", "2020-05-31", "2020-06-30"], [[1, 2], [2, 3]]),
+        (["2020-05-31", None, "2020-03-31", None, "2020-06-30"], [[2, 3], [3, 4]]),
+    ],
+)
+def test_unrevised_history_obeys_release_and_target_cutoffs(releases, expected):
+    levels = pd.DataFrame(
+        {
+            "variable": "y",
+            "date": pd.date_range("2020-01-31", periods=5, freq="ME"),
+            "vintage_date": pd.to_datetime(releases),
+            "value": range(1, 6),
+        }
+    )
+    origins = pd.to_datetime(["2020-01-01", "2020-03-31", "2020-05-31"])
+    forecasts = pd.DataFrame({"variable": "y", "vintage_date": origins, "date": pd.Timestamp("2020-04-30")})
+    history = _unrevised_history(forecasts, levels.iloc[::-1], periods=2)
+    assert history.groupby("vintage_date").value.agg(list).to_dict() == dict(zip(origins[1:], expected))
 
 
 def test_transformations_levels_to_pop_and_yoy(fer_minimal_fd, snapshot):

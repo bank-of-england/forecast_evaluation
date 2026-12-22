@@ -95,6 +95,7 @@ class DensityForecastData(ForecastData):
         """
         self._density_forecasts = pd.DataFrame()
         self._density_df = pd.DataFrame()
+        self._compute_levels = compute_levels
 
         # Initialise parent class without forecasts
         super().__init__(

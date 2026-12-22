@@ -164,7 +164,6 @@ class ForecastData(PlottingMixin):
             ``forecast_horizon`` explicitly instead.
         """
         self._raw_forecasts = pd.DataFrame()
-        self._compute_levels = compute_levels
         self._convert_to_levels = pd.Series(dtype=bool)
         self._raw_outturns = pd.DataFrame()
         self._outturns = pd.DataFrame()
@@ -278,7 +277,7 @@ class ForecastData(PlottingMixin):
         *,
         extra_ids: Optional[list[str]] = None,
         metric: Literal["levels", "pop", "yoy"] = "levels",
-        compute_levels: bool | None = None,
+        compute_levels: bool = True,
         data_check: bool = True,
         first_forecast_horizon: Optional[Union[int, dict[str, int]]] = _UNSET,
     ) -> None:
@@ -303,7 +302,7 @@ class ForecastData(PlottingMixin):
             Useful if you add 'pop' and want to analyse 'yoy' forecasts and vice versa.
             If the transformation fails for specific groups (e.g., due to insufficient
             historical data), those groups will be skipped with a warning message.
-            Defaults to the constructor setting.
+            Default is True.
         data_check : bool, optional
             Whether to run data checks comparing forecast values to outturns
             per (source, variable, metric, frequency) group. When True:
@@ -344,7 +343,7 @@ class ForecastData(PlottingMixin):
                 df,
                 extra_ids=extra_ids,
                 metric=metric,
-                compute_levels=self._compute_levels if compute_levels is None else compute_levels,
+                compute_levels=compute_levels,
                 data_check=data_check,
                 first_forecast_horizon=first_forecast_horizon,
             )

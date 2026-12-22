@@ -113,8 +113,8 @@ def test_clear_filter_preserves_level_conversion_for_each_forecast_batch(outturn
     growth = forecasts.iloc[[-1]].assign(
         date="2024-12-31", vintage_date="2024-09-30", forecast_horizon=0, metric="pop", value=0.02
     )
-    data.add_forecasts(growth, data_check=False)
-    data.add_forecasts(growth.assign(source="converted"), compute_levels=True, data_check=False)
+    data.add_forecasts(growth, compute_levels=False, data_check=False)
+    data.add_forecasts(growth.assign(source="converted"), data_check=False)
     before = data.forecasts.sort_values(["source", "metric"]).reset_index(drop=True)
     assert set(before.loc[before["metric"] == "levels", "source"]) == {"converted"}
     data.filter(metrics=["levels"])
