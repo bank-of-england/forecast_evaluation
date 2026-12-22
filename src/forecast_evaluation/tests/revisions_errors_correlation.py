@@ -6,8 +6,10 @@ from statsmodels.regression.linear_model import OLS, RegressionResultsWrapper
 from statsmodels.tools import add_constant
 
 from forecast_evaluation._compat import accept_forecast_horizon_kwarg
+from forecast_evaluation._diagnostics import display_diagnostic
 from forecast_evaluation.core.revisions_table import create_revision_dataframe
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import ensure_consistent_date_range
 
@@ -172,6 +174,7 @@ def revisions_errors_correlation_analysis(
         - n_observations: int - number of observations in regression
         - hac_maxlags: int - Newey-West truncation lag used (max information horizon in the group)
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if k is None:
@@ -242,7 +245,11 @@ def revisions_errors_correlation_analysis(
                 "hac_maxlags": results.cov_kwds["maxlags"],
             }
         except Exception as e:
-            print(f"Failed regression for variable={variable}, source={source}, metric={metric}, h={horizon}: {e}")
+            print(
+                display_diagnostic(
+                    f"Failed regression for variable={variable}, source={source}, metric={metric}, h={horizon}: {e}"
+                )
+            )
 
     # Convert results list to DataFrame
     results_df = pd.DataFrame(results_list)

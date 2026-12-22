@@ -7,6 +7,7 @@ import pandas as pd
 
 from forecast_evaluation._compat import accept_forecast_horizon_kwarg
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import SimulationData, reject_simulation_input
 from forecast_evaluation.data.utils import construct_unique_id
 from forecast_evaluation.utils import filter_k, reconstruct_id_cols_from_unique_id
 
@@ -72,11 +73,13 @@ def _prepare_intra_period_data(
         if k is None:
             k = data.default_k
         id_columns = list(data.id_columns) if data.id_columns else id_columns
-        df = data.df.copy()
-    elif hasattr(data, "df"):
-        df = data.df.copy()
-    else:
-        df = data.copy()
+        data = data.df
+    elif not isinstance(data, (pd.DataFrame, SimulationData)):
+        data = getattr(data, "df", data)
+    reject_simulation_input(
+        data, "Intra-period analysis requires nowcast vintages. Use sim.accuracy() or sim.bias() for simulations."
+    )
+    df = data.copy()
 
     for col in ("vintage_date_forecast", "vintage_date_outturn"):
         if col not in df.columns:

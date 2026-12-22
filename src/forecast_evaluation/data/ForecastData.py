@@ -164,6 +164,7 @@ class ForecastData(PlottingMixin):
             ``forecast_horizon`` explicitly instead.
         """
         self._raw_forecasts = pd.DataFrame()
+        self._convert_to_levels = pd.Series(dtype=bool)
         self._raw_outturns = pd.DataFrame()
         self._outturns = pd.DataFrame()
         self._forecasts = pd.DataFrame()
@@ -172,6 +173,7 @@ class ForecastData(PlottingMixin):
         self.default_k = type(self).default_k if default_k is None else default_k
         self.first_forecast_horizon = copy.deepcopy(first_forecast_horizon)
         self._outturn_vintages = outturn_vintages
+        self._outturns_by_vintage = outturn_vintages
 
         if load_fer:
             self.add_fer_data()
@@ -256,7 +258,7 @@ class ForecastData(PlottingMixin):
             df_validated_unique = df_validated
 
         # Transform outturns (prepare_outturns handles metric-specific logic)
-        outturns = prepare_outturns(df_validated_unique)
+        outturns = prepare_outturns(df_validated_unique, outturn_vintages=self._outturns_by_vintage)
 
         # Supplied pop/yoy rows win over derived rows already stored, and vice versa.
         existing_outturns = self._outturns
@@ -380,6 +382,7 @@ class ForecastData(PlottingMixin):
             self._raw_outturns,
             self._id_columns,
             compute_levels=compute_levels,
+            outturn_vintages=self._outturns_by_vintage,
         )
 
         main_table = build_main_table(
@@ -397,6 +400,9 @@ class ForecastData(PlottingMixin):
         raw_id_cols = [c for c in df.columns if c != "value"]
         df = _exclude_existing_rows(df, self._raw_forecasts, raw_id_cols)
         self._raw_forecasts = pd.concat([self._raw_forecasts, df], ignore_index=True)
+        self._convert_to_levels = pd.concat(
+            [self._convert_to_levels, pd.Series(compute_levels, index=df.index, dtype=bool)], ignore_index=True
+        )
 
         forecast_id_cols = [c for c in forecasts.columns if c != "value"]
         forecasts = _exclude_existing_rows(forecasts, self._forecasts, forecast_id_cols)
@@ -650,8 +656,9 @@ class ForecastData(PlottingMixin):
         # Update raw outturns
         self._raw_outturns = pd.concat([expanded_df, self._raw_outturns], ignore_index=True)
 
-        # Recompute transformed outturns
-        outturns = prepare_outturns(self._raw_outturns)
+        # Synthetic releases are separate snapshots, even when the real observations have no revisions.
+        self._outturns_by_vintage = True
+        outturns = prepare_outturns(self._raw_outturns, outturn_vintages=self._outturns_by_vintage)
         self._outturns = outturns
 
         # Recompute main table if forecasts exist
@@ -845,7 +852,7 @@ class ForecastData(PlottingMixin):
         # Density-only instances have no point forecasts for build_main_table to join.
         if self._raw_forecasts.empty:
             self._forecasts = self._raw_forecasts.copy()
-            self._outturns = prepare_outturns(self._raw_outturns)
+            self._outturns = prepare_outturns(self._raw_outturns, outturn_vintages=self._outturns_by_vintage)
             self._main_table = pd.DataFrame()
             return
 
@@ -854,10 +861,14 @@ class ForecastData(PlottingMixin):
             self._raw_forecasts,
             self._raw_outturns,
             self._id_columns,
+            compute_levels=self._convert_to_levels,
+            outturn_vintages=self._outturns_by_vintage,
         )
-        outturns = prepare_outturns(self._raw_outturns)
+        outturns = prepare_outturns(self._raw_outturns, outturn_vintages=self._outturns_by_vintage)
 
-        self._forecasts = forecasts
+        # Rebuilding mixed batches can produce the same columns in a different order.
+        original_columns = self._forecasts.columns.intersection(forecasts.columns, sort=False)
+        self._forecasts = forecasts.reindex(columns=original_columns.union(forecasts.columns, sort=False))
         self._outturns = outturns
         self._main_table = build_main_table(
             forecasts,
@@ -907,7 +918,7 @@ class ForecastData(PlottingMixin):
     @property
     def _forecast_state(self) -> tuple[str, ...]:
         """Attributes mutated while adding forecasts, restored on failure."""
-        return ("first_forecast_horizon", "_id_columns", "_main_table", *self._forecast_tables)
+        return ("first_forecast_horizon", "_id_columns", "_main_table", "_convert_to_levels", *self._forecast_tables)
 
     @property
     def _extra_ids(self) -> list[str]:
@@ -1007,6 +1018,11 @@ class ForecastData(PlottingMixin):
             )
 
         if not other._raw_outturns.empty:
+            if not self._raw_outturns.empty and self._outturns_by_vintage != other._outturns_by_vintage:
+                raise ValueError(
+                    "Cannot merge synthetic vintage snapshots with an unrevised series. Keep the layouts separate."
+                )
+            self._outturns_by_vintage = other._outturns_by_vintage
             self.add_outturns(other._raw_outturns)
 
         if not other._raw_forecasts.empty:

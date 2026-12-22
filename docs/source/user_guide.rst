@@ -110,6 +110,141 @@ The package supports different forecast metrics such as ``levels``, ``pop`` (per
 ``yoy`` (year-on-year). When required, transformations between these representations are computed
 internally when enough outturn history is available.
 
+Evaluating simulations
+----------------------
+
+Use ``SimulationData`` for simulated point forecasts and ``ForecastData`` for ordinary forecasts.
+Put the same path identifiers on forecasts and outturns: by default ``draw`` and ``scenario``.
+Use ``simulation_ids=("draw",)`` for a study with no scenarios. Every draw must be a non-negative
+integer that fits in a signed 64-bit column. Supply large draw identifiers as integers or
+strings, not floats: floating-point columns can lose precision before loading. Other
+forecast labels, such as a model variant, belong in ``extra_ids`` rather than
+``simulation_ids``. You can use any number of scenario columns, and their labels
+can contain any characters. Reserve ``@`` for the simulation: do not use it in
+variable names. As with ordinary ``ForecastData``, use one forecast frequency per collection.
+
+Do not supply ``vintage_date`` on simulated outturns. The simulation sets it to the
+observation's period-end ``date``. March has one realised value, available in March;
+there are no later revisions to that value.
+
+On forecasts, ``date`` is the target and ``vintage_date`` is when you made the forecast.
+If your data stop in March, you can add April and May forecasts together without a vintage:
+both get March, the last stored outturn date for that draw, scenario, variable and frequency.
+If you have already loaded the realised April and May values, supply the March vintage
+explicitly. Also supply vintages when the same model forecasts the same target more than
+once. Loading a new outturn never changes the origin of a stored forecast.
+
+Within each scenario (and each combination of any other simulation identifiers), draws must
+cover the same **supplied** observation keys. Outturns must match on variable, frequency, metric, target
+date and vintage. Forecasts must also match on model, any extra forecast labels and forecast
+horizon. Values and row order may differ. The number of forecasts need not equal the number
+of outturns: for example, outturns can include history used to fit the model.
+Growth from a zero base is undefined. That draw keeps its level observation but has
+no derived growth rate for the date.
+
+The constructor and each update reject a mismatched schedule with a ``ValueError``. For example,
+if June is present in draw 1 but missing in draw 2, adding July to draw 2 does not fix the
+mismatch. Add new dates or models for all draws in the same batch. To add a complete new draw
+to a simulation that already contains forecasts, build that draw separately and merge it.
+An unsuccessful update leaves the original data unchanged. A filter may select whole draws,
+but it must select the same observations wherever they exist in more than one retained draw.
+Source filters match model IDs within each path. A custom filter receives one path at a time,
+with its simulation ID columns and original variable names. Selecting the latest date therefore
+keeps the latest date in each path, even when scenarios end on different dates.
+Adding outturns rebuilds the tables and clears the active filter.
+
+``create_sample_simulation_outturns`` and ``create_sample_simulation_forecasts`` return a
+small seeded study: 10 draws of the quarterly index ``y`` in two scenarios, with forecasts
+from ``drift_model`` for ``forecast_horizon`` 0 to 3 at each origin. Pass ``draws``,
+``scenarios``, ``periods`` or ``seed`` to change the study, using the same arguments for both.
+
+.. code-block:: python
+
+   import forecast_evaluation as fe
+
+   sim = fe.SimulationData(
+       outturns_data=fe.create_sample_simulation_outturns(),
+       forecasts_data=fe.create_sample_simulation_forecasts(),
+   )
+   sim.add_benchmarks(models="random_walk", forecast_periods=4)
+   accuracy = sim.accuracy(benchmark_model="baseline random walk model")
+   bias = sim.bias()
+   accuracy.summary[["scenario", "source", "metric", "horizon", "rmse", "rmse_to_benchmark_mean", "n_draws"]]
+   bias.by_draw[["draw", "scenario", "source", "metric", "horizon", "bias_estimate"]]
+
+Both methods keep scenarios, models, variables, metrics, frequencies and horizons separate.
+The reported ``horizon`` counts periods from vintage to target, not periods from the last
+observation used to fit the model. In this example, ``forecast_horizon`` 0 to 3 therefore
+appear as ``horizon`` 1 to 4.
+Within each group, every draw has equal weight. ``rmse`` is the square root of the mean of
+the per-draw MSEs, not the mean of the per-draw RMSEs. ``bias_estimate_mean`` is the mean
+of the per-draw signed errors (outturn minus forecast). Its Monte Carlo standard error assumes
+independent draws; it is not a pooled time-series regression or an average of p-values.
+
+For each reported combination, ``n_draws_expected`` counts active draws in that scenario.
+Each estimate's ``_n`` counts contributions; ``_n_missing`` counts expected paths without
+a usable estimate. A draw excluded by a path filter is not expected. When aggregating
+precomputed accuracy or bias, draws must report the same observation counts and, if supplied,
+the same start and end dates.
+
+Pass ``benchmark_model``, as in the example, to compare forecast IDs with a benchmark; use
+``source`` to choose which IDs to compare.
+``by_draw`` contains their paired RMSE ratios and ``summary`` reports the mean of those ratios.
+A zero benchmark RMSE leaves that ratio undefined; the model's own RMSE still counts.
+A benchmark forecast missing from one draw is a schedule error, not a missing ratio.
+
+Which functions work with simulations?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``sim.accuracy()`` or ``sim.bias()`` when you want both per-draw estimates and a
+Monte Carlo summary by scenario. Use ``sim.add_benchmarks()`` to add random-walk or
+autoregressive forecasts to every draw. Where a series has no forecasts, its own outturn
+release dates provide the benchmark origins. To work with existing estimates, use
+``sim.evaluate_accuracy()``, ``sim.aggregate_accuracy()`` or ``sim.aggregate_results()``.
+
+The following analyses run once on the combined data but calculate each estimate
+within one variable and path. Pass the function to ``sim.evaluate``, not the
+whole simulation to the function:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Functions for ``sim.evaluate(function, ...)``
+     - What each path needs
+   * - ``compute_accuracy_statistics``, ``bias_analysis``, ``weak_efficiency_analysis``
+     - Matched forecasts and outturns; enough observations for the regression tests.
+   * - ``diebold_mariano_table``, ``forecast_errors_correlation_analysis``
+     - Two models with overlapping forecasts. Specify the benchmark for Diebold-Mariano.
+   * - ``revision_predictability_analysis``, ``revisions_errors_correlation_analysis``
+     - Successive **forecasts** for the same target from different origins. These are not outturn revisions.
+
+For example, ``sim.evaluate(fe.diebold_mariano_table, benchmark_model="benchmark")``
+returns a tagged result for each path, **not** a pooled test or an average p-value.
+Accuracy and bias have built-in aggregation rules. For other estimates, select the
+dimensions and statistics explicitly before aggregating.
+
+``sim.evaluate`` rejects functions outside this list. Strong efficiency and
+Blanchard–Leigh compare variables; rolling and fluctuation tests choose windows
+across the input data. For these or a custom analysis, select one path from
+your original inputs and build an ordinary ``ForecastData``.
+
+**Not supported:** ``compute_intra_period_accuracy`` and ``compute_intra_period_bias``
+and their plots require intra-period nowcasts. ``create_outturn_revisions``,
+``create_pseudo_vintages``, ``plot_outturn_revisions`` and the vintage-selecting
+``plot_outturns`` do not apply: simulated outturns have no revisions.
+
+Ordinary charts and comparison tables do not separate simulation paths. Build a
+``ForecastData`` for a single path, or select one draw and scenario from the
+per-draw results before passing them to a results plot. For a benchmark
+comparison across draws, use ``sim.accuracy(benchmark_model=...)`` rather than
+``compare_to_benchmark`` or ``create_comparison_table`` on the stacked results.
+Pair models before aggregating: the ratio of two summary RMSEs is not generally
+the mean of the per-draw ratios.
+
+Row filters such as ``covid_filter`` and ``filter_fer_variables`` can operate on
+``sim.df``: they select rows without combining draws. ``filter_k`` leaves this table
+unchanged because there is only one outturn release per date.
+
 Working With ForecastData
 -------------------------
 
@@ -145,6 +280,12 @@ If you need to reset to the original unfiltered data, use:
 .. code-block:: python
 
    data.clear_filter()
+
+Resetting a filter preserves the ``compute_levels`` choice for each forecast batch.
+For ordinary ``ForecastData``, ``add_forecasts`` defaults to ``compute_levels=True`` even
+if the constructor used ``False``. Pass ``False`` on each batch you do not want converted.
+If you create pseudo-vintages from unrevised observations, growth is calculated within
+each synthetic snapshot. Merge snapshots with other snapshots, not with an unrevised series.
 
 Inspect the stored tables
 ~~~~~~~~~~~~~~~~~~~~~~~~~

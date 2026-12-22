@@ -109,7 +109,7 @@ def test_levels_only_input_is_unchanged(levels, reference):
     assert (outturns["metric"].iloc[:n_levels] == "levels").all()
     np.testing.assert_allclose(outturns["value"].iloc[:n_levels].to_numpy(), levels["value"].to_numpy())
     for metric in ("pop", "yoy"):
-        expected = len(transform_series(levels.copy(), transform=metric, frequency="Q"))
+        expected = len(transform_series(levels.copy(), transform=metric, frequency="Q", by_vintage=True))
         assert (outturns["metric"] == metric).sum() == expected
     assert set(outturns["metric"]) == {"levels", "pop", "yoy"}
     _assert_no_duplicates(outturns)

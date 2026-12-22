@@ -7,7 +7,9 @@ from statsmodels.regression.linear_model import OLS
 from statsmodels.tools import add_constant
 
 from forecast_evaluation._compat import accept_forecast_horizon_kwarg
+from forecast_evaluation._diagnostics import display_diagnostic
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import ensure_consistent_date_range, filter_k
 
@@ -147,7 +149,7 @@ def weak_efficiency_test(
 
     # Display results if verbose
     if verbose:
-        print(f"\n=== Weak Efficiency Test Results for {variable} (horizon {horizon}) ===")
+        print(f"\n=== Weak Efficiency Test Results for {display_diagnostic(variable)} (horizon {horizon}) ===")
         print(f"Estimated coefficient on value_forecast: {forecast_value_coef:.4f}")
         print(f"Estimated constant term: {const_coef:.4f}")
         print("\nJoint Hypothesis Test (H0: β0=0, β1=1):")
@@ -257,6 +259,7 @@ def weak_efficiency_analysis(
         - 'hac_maxlags' : int - Newey-West truncation lag used (max information horizon in the group)
         - 'ols_model' : object - Full OLS model results (statsmodels RegressionResults object)
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if k is None:

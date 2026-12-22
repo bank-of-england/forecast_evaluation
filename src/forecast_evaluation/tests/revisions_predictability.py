@@ -7,7 +7,9 @@ from pydantic import PositiveInt
 from statsmodels.regression.linear_model import OLS
 from statsmodels.tools import add_constant
 
+from forecast_evaluation._diagnostics import display_diagnostic
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import ensure_consistent_date_range
 
@@ -158,6 +160,7 @@ def revision_predictability_analysis(
             stacklevel=2,
         )
 
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if data.uses_intra_period_vintages:
@@ -223,7 +226,11 @@ def revision_predictability_analysis(
 
             results_list.append(result_dict)
         except Exception as e:
-            print(f"Combination {i + 1}/{n_combinations}: {variable}, {source}, {metric} - Failed: {e}")
+            print(
+                display_diagnostic(
+                    f"Combination {i + 1}/{n_combinations}: {variable}, {source}, {metric} - Failed: {e}"
+                )
+            )
 
     # Convert list of dictionaries to DataFrame
     if len(results_list) == 0:
