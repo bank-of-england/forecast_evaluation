@@ -7,6 +7,8 @@ At the moment works only when there is no autocorrelation in forecast errors (h=
 A bit more involved to do this with autocorrelated errors.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -202,3 +204,24 @@ def test_power_with_autocorrelation():
         f"Test power {power:.3f} with autocorrelation is too low. "
         f"DM test should handle autocorrelated errors via HAC adjustment."
     )
+
+
+def test_dm_identical_forecasts_are_neutral():
+    with warnings.catch_warnings(record=True) as caught, np.errstate(invalid="raise"):
+        warnings.simplefilter("always")
+        result = diebold_mariano_test(pd.Series(np.zeros(5)), horizon=0)
+    assert len(caught) == 1
+    assert caught[0].category is UserWarning
+    assert str(caught[0].message).startswith(
+        "Diebold-Mariano test: Mean loss difference and its variance are both very close to zero."
+    )
+    assert result["dm_statistic"] == 0.0
+    assert result["p_value"] == 1.0
+
+
+def test_dm_small_nonzero_loss_differences():
+    # At horizon zero the corrected statistic is the ordinary one-sample t statistic.
+    losses = pd.Series(np.arange(1.0, 6.0) * 1e-8)
+    result = diebold_mariano_test(losses, horizon=0)
+    np.testing.assert_allclose(result["dm_statistic"], 3 * np.sqrt(2))
+    np.testing.assert_allclose(result["p_value"], 0.013235599563682681)
