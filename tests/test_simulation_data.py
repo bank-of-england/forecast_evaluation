@@ -55,13 +55,18 @@ def test_round_trip_arbitrary_scenario_dimensions_and_model_ids(outturns, foreca
 
 @pytest.mark.parametrize("kind", ["outturn", "forecast"])
 def test_separator_rejected_at_ingestion(outturns, forecasts, kind):
-    sim = fe.SimulationData(outturns)
+    sim = fe.SimulationData()
+    if kind == "forecast":
+        sim.add_outturns(outturns)
     with pytest.raises(ValueError, match="variable.*'@'"):
         if kind == "outturn":
             sim.add_outturns(outturns.assign(variable="y@17"))
         else:
             sim.add_forecasts(forecasts.assign(variable="y@17"))
-    assert set(sim.outturns.variable) == {"y"}
+    if kind == "outturn":
+        assert sim.outturns.empty
+    else:
+        assert set(sim.outturns.variable) == {"y"}
     assert sim.forecasts.empty
 
 
@@ -88,9 +93,9 @@ def test_draws_are_normalised_without_losing_integer_precision(outturns):
     assert set(sim.outturns.draw) == {2**53, 2**53 + 1, 2**63 - 1}
     for invalid in [None, -1, 2**63, 1.5, "invalid", "9007199254740992.1", float(2**53)]:
         with pytest.raises(ValueError, match="draw"):
-            sim.add_outturns(outturns.assign(draw=invalid))
+            fe.SimulationData(outturns.assign(draw=invalid))
     with pytest.raises(ValueError, match="rounded"):
-        sim.add_outturns(outturns.assign(draw=pd.Series([2**24] * 4, dtype="float32")))
+        fe.SimulationData(outturns.assign(draw=pd.Series([2**24] * 4, dtype="float32")))
 
 
 @pytest.mark.parametrize("label", [None, "", "   "])
@@ -127,42 +132,36 @@ def test_supplied_schedules_must_match_within_scenario(outturns, forecasts, kind
         fe.SimulationData(outturns, forecasts, extra_ids=["model_label"], data_check=False)
 
 
-@pytest.mark.parametrize("kind", ["forecast", "outturn"])
-def test_incomplete_update_leaves_all_tables_unchanged(sim, outturns, forecasts, kind):
+@pytest.mark.parametrize("constructor", [True, False])
+def test_each_input_can_only_be_loaded_once(outturns, forecasts, constructor):
+    if constructor:
+        sim = fe.SimulationData(outturns, forecasts, data_check=False)
+    else:
+        sim = fe.SimulationData()
+        with pytest.raises(ValueError, match="outturns before forecasts"):
+            sim.add_forecasts(forecasts)
+        sim.add_outturns(outturns)
+        sim.add_forecasts(forecasts, data_check=False)
     before = sim.copy()
-    with pytest.raises(ValueError, match=rf"{kind} schedule"):
-        if kind == "forecast":
-            sim.add_forecasts(forecasts.iloc[[0]].assign(source="second"), data_check=False)
-        else:
-            sim.add_outturns(outturns.iloc[[0]].assign(date="2020-09-30"))
+    with pytest.raises(ValueError, match="outturns can only be loaded once"):
+        sim.add_outturns(outturns.assign(date="2020-09-30"))
+    with pytest.raises(ValueError, match="forecasts can only be loaded once"):
+        sim.add_forecasts(forecasts.assign(source="second"))
     for attr in ("outturns", "forecasts", "df"):
         pd.testing.assert_frame_equal(getattr(sim, attr), getattr(before, attr))
 
 
 @pytest.mark.parametrize("kind", ["forecast", "outturn"])
-@pytest.mark.parametrize("mode", ["batch", "update", "merge"])
-def test_duplicate_checks_use_normalised_identity_and_values(outturns, forecasts, kind, mode):
+def test_duplicate_checks_use_normalised_identity_and_allow_retry(outturns, forecasts, kind):
     original = forecasts if kind == "forecast" else outturns
     changed = original.assign(date="2020-05-01", value=original.value + 0.000001, ignored_column="ignored")
-    mixed = pd.concat([original, changed])
-    sim = fe.SimulationData(outturns, forecasts, data_check=False)
-    before = sim.df
+    sim = fe.SimulationData(outturns if kind == "forecast" else None)
+    load = sim.add_forecasts if kind == "forecast" else sim.add_outturns
     with pytest.raises(ValueError, match="Duplicate.*different values"):
-        if mode == "merge":
-            other = (
-                fe.SimulationData(outturns, changed, data_check=False)
-                if kind == "forecast"
-                else fe.SimulationData(changed)
-            )
-            sim.merge(other)
-        elif kind == "outturn":
-            sim.add_outturns(mixed if mode == "batch" else changed)
-        else:
-            sim.add_forecasts(mixed if mode == "batch" else changed, data_check=False)
-    pd.testing.assert_frame_equal(before, sim.df)
-    with pytest.warns(UserWarning, match="duplicate"):
-        sim.add_forecasts(forecasts.assign(draw=forecasts.draw.astype(str)), data_check=False)
-    pd.testing.assert_frame_equal(before, sim.df)
+        load(pd.concat([original, changed]))
+    load(pd.concat([original, original.assign(draw=original.draw.astype(str))]))
+    loaded = sim.forecasts if kind == "forecast" else sim.outturns
+    assert len(loaded.query("metric == 'levels'")) == len(original)
 
 
 def test_vintage_inference_uses_last_release_of_each_path_and_variable(outturns, forecasts):
@@ -175,26 +174,23 @@ def test_vintage_inference_uses_last_release_of_each_path_and_variable(outturns,
     with pytest.raises(ValueError, match="historical forecasts"):
         sim.add_forecasts(future.assign(date="2020-06-30"))
     sim.add_forecasts(pd.concat([future, future.assign(variable="z")]))
-    with pytest.raises(ValueError, match="Supply vintage_date"):
-        sim.add_forecasts(future)
-    sim.filter(variables=["y"], custom_filter=lambda frame: frame.query("scenario == 'base'"))
-    assert set(sim.forecasts.scenario) == {"base"}
-    sim.add_outturns(outturns.assign(date="2020-12-31"))
     levels = sim.forecasts.query("metric == 'levels'")
     assert set(levels.loc[levels.variable.eq("z"), "vintage_date"]) == {pd.Timestamp("2020-03-31")}
     assert levels.query("draw == 1 and variable == 'y'").set_index("scenario").vintage_date.to_dict() == {
         "base": pd.Timestamp("2020-06-30"),
         "shock@7": pd.Timestamp("2020-09-30"),
     }
-    assert len(sim.df.query("metric == 'levels'")) == 4
+    assert sim.df.empty
     assert sim.outturns.vintage_date.equals(sim.outturns.date)
 
 
-def test_rejects_revisions_unknown_forecast_paths_and_missing_horizons(sim, outturns, forecasts):
+def test_rejects_revisions_unknown_forecast_paths_and_missing_horizons(outturns, forecasts):
+    sim = fe.SimulationData()
     with pytest.raises(ValueError, match="vintage_date"):
         sim.add_outturns(outturns.assign(vintage_date=None))
     with pytest.raises(ValueError, match="one value per date"):
         fe.SimulationData(outturn_vintages=True)
+    sim.add_outturns(outturns)
     with pytest.raises(ValueError, match="no outturns"):
         sim.add_forecasts(forecasts.iloc[:1].assign(draw=3))
     with pytest.raises(ValueError, match="forecast_horizon"):
@@ -206,11 +202,11 @@ def test_rejects_revisions_unknown_forecast_paths_and_missing_horizons(sim, outt
 def test_adding_forecasts_inherits_conversion_policy_and_normalised_model_ids(outturns, forecasts):
     sim = fe.SimulationData(outturns, compute_levels=False)
     growth = forecasts.assign(metric="pop", value=0.1)
-    sim.add_forecasts(growth.assign(**{"model label": "small"}), extra_ids=["model label"], data_check=False)
-    sim.add_forecasts(growth.assign(model_label="large"), data_check=False)
-    for options in ({"compute_levels": True}, {"extra_ids": []}, {"extra_ids": ["draw"]}):
+    for options in ({"compute_levels": True}, {"extra_ids": ["draw"]}):
         with pytest.raises(ValueError, match="compute_levels|extra_ids"):
             sim.add_forecasts(growth, **options)
+    models = pd.concat([growth.assign(**{"model label": size}) for size in ("small", "large")])
+    sim.add_forecasts(models, extra_ids=["model label"], data_check=False)
     sim.clear_filter()
     assert set(sim.forecasts.metric) == {"pop"}
     assert set(sim.forecasts.model_label) == {"small", "large"}
@@ -223,6 +219,8 @@ def test_outturn_only_and_empty_simulations_can_be_reset(outturns):
         sim.clear_filter()
         pd.testing.assert_frame_equal(sim.outturns, before)
         assert sim.df.empty and sim.evaluate_accuracy().empty
+        with pytest.raises(ValueError, match="after filtering"):
+            sim.add_outturns(outturns)
 
 
 def test_custom_filter_keeps_the_latest_date_of_each_path(outturns, forecasts):
@@ -270,19 +268,18 @@ def test_filter_accepts_undefined_growth_but_rejects_invented_rows(outturns, for
     assert set(sim.df.draw) == {1, 2}
 
 
-@pytest.mark.parametrize("setting", ["compute_levels", "default_k", "simulation_ids", "extra_ids"])
-def test_incompatible_collections_cannot_merge(sim, outturns, forecasts, setting):
-    options = {"compute_levels": False, "default_k": 123, "simulation_ids": ("draw",), "extra_ids": ["variant"]}
-    other = fe.SimulationData(
-        outturns.query("scenario == 'base'"),
-        forecasts.query("scenario == 'base'").assign(variant="s"),
-        data_check=False,
-        **{setting: options[setting]},
-    )
-    before = sim.df
-    with pytest.raises(ValueError, match=setting.replace("simulation_ids", "simulation IDs")):
-        sim.merge(other)
-    pd.testing.assert_frame_equal(sim.df, before)
+@pytest.mark.parametrize("reset", [False, True])
+def test_filtering_before_first_forecast_load_permanently_closes_loading(outturns, forecasts, reset):
+    sim = fe.SimulationData(outturns)
+    sim.filter(custom_filter=lambda frame: frame.query("scenario == 'base'"))
+    if reset:
+        sim.clear_filter()
+    with pytest.raises(ValueError, match="after filtering"):
+        sim.add_forecasts(forecasts)
+    with pytest.raises(ValueError, match="after filtering"):
+        sim.add_benchmarks("random_walk")
+    assert set(sim.outturns.scenario) == ({"base", "shock@7"} if reset else {"base"})
+    assert sim.forecasts.empty
 
 
 @pytest.mark.parametrize(
@@ -325,7 +322,8 @@ def test_core_diagnostic_identifies_the_real_variable_and_path(sim):
     assert "y@0" not in str(caught.value)
 
 
-def test_core_warnings_and_verbose_output_use_public_labels(sim, forecasts, capsys):
+def test_core_warnings_and_verbose_output_use_public_labels(outturns, forecasts, capsys):
+    sim = fe.SimulationData(outturns)
     with pytest.warns(UserWarning, match=r"no corresponding outturns:[\s\S]*z .*draw.*scenario"):
         sim.add_forecasts(forecasts.assign(variable="z"), data_check=False)
     history = fe.SimulationData(

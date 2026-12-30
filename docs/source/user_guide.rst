@@ -123,6 +123,16 @@ forecast labels, such as a model variant, belong in ``extra_ids`` rather than
 can contain any characters. Reserve ``@`` for the simulation: do not use it in
 variable names. As with ordinary ``ForecastData``, use one forecast frequency per collection.
 
+Load all outturns in one batch, then all supplied forecasts in one batch, including
+every model and horizon. Passing a table to the constructor counts as its load.
+Alternatively, call ``add_outturns`` and ``add_forecasts`` once each. If validation
+fails, correct the batch and retry. To combine studies, concatenate their raw outturn
+tables and their raw forecast tables separately before loading; simulations cannot be merged.
+
+Generate any benchmarks before filtering. The first successful ``filter`` call closes
+loading, even on an outturn-only simulation. ``clear_filter`` restores all rows but
+does not allow further loads or benchmarks.
+
 Do not supply ``vintage_date`` on simulated outturns. The simulation sets it to the
 observation's period-end ``date``. March has one realised value, available in March;
 there are no later revisions to that value.
@@ -132,7 +142,7 @@ If your data stop in March, you can add April and May forecasts together without
 both get March, the last stored outturn date for that draw, scenario, variable and frequency.
 If you have already loaded the realised April and May values, supply the March vintage
 explicitly. Also supply vintages when the same model forecasts the same target more than
-once. Loading a new outturn never changes the origin of a stored forecast.
+once.
 
 Within each scenario (and each combination of any other simulation identifiers), draws must
 cover the same **supplied** observation keys. Outturns must match on variable, frequency, metric, target
@@ -142,16 +152,13 @@ of outturns: for example, outturns can include history used to fit the model.
 Growth from a zero base is undefined. That draw keeps its level observation but has
 no derived growth rate for the date.
 
-The constructor and each update reject a mismatched schedule with a ``ValueError``. For example,
-if June is present in draw 1 but missing in draw 2, adding July to draw 2 does not fix the
-mismatch. Add new dates or models for all draws in the same batch. To add a complete new draw
-to a simulation that already contains forecasts, build that draw separately and merge it.
-An unsuccessful update leaves the original data unchanged. A filter may select whole draws,
+Loading a batch with a mismatched schedule raises a ``ValueError`` and leaves the simulation unchanged.
+For example, if June is present in draw 1 but missing in draw 2, supplying July for draw 2
+does not fix the mismatch. A filter may select whole draws,
 but it must select the same observations wherever they exist in more than one retained draw.
 Source filters match model IDs within each path. A custom filter receives one path at a time,
 with its simulation ID columns and original variable names. Selecting the latest date therefore
 keeps the latest date in each path, even when scenarios end on different dates.
-Adding outturns rebuilds the tables and clears the active filter.
 
 ``create_sample_simulation_outturns`` and ``create_sample_simulation_forecasts`` return a
 small seeded study: 10 draws of the quarterly index ``y`` in two scenarios, with forecasts

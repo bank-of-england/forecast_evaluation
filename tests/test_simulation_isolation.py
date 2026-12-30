@@ -143,50 +143,14 @@ def test_benchmark_origins_use_outturns_only_for_the_series_without_forecasts():
         pd.testing.assert_series_equal(observed, expected, check_names=False)
 
 
-def test_merge_remaps_overlapping_and_disjoint_paths_without_mutating_inputs(inputs):
+@pytest.mark.parametrize("state", ["empty", "loaded", "filtered"])
+def test_merge_cannot_bypass_one_shot_loading(inputs, state):
     outturns, forecasts = inputs
-    first = fe.SimulationData(outturns.query("draw == 1"), forecasts.query("draw == 1"), data_check=False)
-    other = fe.SimulationData(outturns.iloc[::-1], forecasts.iloc[::-1], data_check=False)
-    first_before, other_before = first.df, other.df
-    merged = first.copy()
-    with pytest.warns(UserWarning, match="duplicate"):
-        merged.merge(other)
-    _compare(merged.df, other_before)
-    pd.testing.assert_frame_equal(first.df, first_before)
-    pd.testing.assert_frame_equal(other.df, other_before)
-
-
-def test_merge_new_draw_checks_forecast_schedule_and_adopts_extra_ids(inputs):
-    outturns, forecasts = inputs
-    left = fe.SimulationData(outturns.query("draw == 0"))
-    right = fe.SimulationData(outturns.query("draw == 1"))
-    left.add_forecasts(
-        forecasts.query("draw == 0").assign(**{"model label": "small"}), extra_ids=["model label"], data_check=False
-    )
-    with pytest.raises(ValueError, match="forecast schedule.*draw.*1"):
-        left.merge(right)
-    assert set(left.outturns.draw) == {0}
-    right.add_forecasts(forecasts.query("draw == 1").assign(model_label="small"), extra_ids=["model_label"])
-    empty = fe.SimulationData()
-    empty.merge(right)
-    empty.merge(left)
-    assert empty.id_columns == ["source", "model_label"]
-    assert set(empty.accuracy().summary.model_label) == {"small"}
-
-
-def test_merge_retains_filters_on_disjoint_paths(inputs):
-    outturns, forecasts = inputs
-    left = fe.SimulationData(outturns.query("draw == 0"), forecasts.query("draw == 0"), data_check=False)
-    right = fe.SimulationData(outturns.query("draw == 1"), forecasts.query("draw == 1"), data_check=False)
-    left.filter(variables="z")
-    right.filter(variables="y")
-    before = left.df
-    with pytest.raises(ValueError, match="Mismatched .* schedule"):
-        left.merge(right)
-    pd.testing.assert_frame_equal(left.df, before)
-    right.clear_filter()
-    right.filter(variables="z")
-    left.merge(right)
-    assert set(left.df.variable) == {"z"}
-    left.clear_filter()
-    assert set(left.df.variable) == {"y", "z"}
+    other = fe.SimulationData(outturns, forecasts, data_check=False)
+    target = fe.SimulationData() if state == "empty" else other.copy()
+    if state == "filtered":
+        target.filter(custom_filter=lambda frame: frame.query("draw == 0"))
+    before = target.df
+    with pytest.raises(ValueError, match="Cannot merge simulations.*raw outturns and forecasts"):
+        target.merge(other)
+    pd.testing.assert_frame_equal(target.df, before)

@@ -241,19 +241,8 @@ def _path_diagnostics(paths: pd.MultiIndex, *tables: pd.DataFrame):
             warnings.warn(translate(str(warning.message)), warning.category, stacklevel=3)
 
 
-def _reject_conflicting_records(stored: pd.DataFrame, new: pd.DataFrame) -> None:
-    """Reject validated records already stored with a different value; identical repeats are allowed."""
-    if stored.empty or new.empty:
-        return
-    combined = pd.concat([stored.reindex(columns=new.columns), new], ignore_index=True).drop_duplicates()
-    metadata = [column for column in combined.columns if column != "value"]
-    conflicts = combined[combined.duplicated(metadata, keep=False)]
-    if not conflicts.empty:
-        raise ValueError(f"Duplicate records found with different values. Here are the duplicates:\n{conflicts}")
-
-
 class SimulationData:
-    """Simulated forecasts and outturns with matching observation schedules across draws in each scenario."""
+    """Load outturns once, then forecasts once, with matching draw schedules within each scenario."""
 
     def __init__(
         self,
@@ -274,14 +263,13 @@ class SimulationData:
             [pd.Series(dtype="int64" if col == "draw" else "object") for col in self._simulation_ids],
             names=self._simulation_ids,
         )
-        self._has_filters = False
+        self._load_stage: Literal["outturns", "forecasts", "benchmarks", "filtered"] = "outturns"
         if outturn_vintages:
             raise ValueError("Simulation outturns have one value per date; use ForecastData for revised outturns.")
         self._data = _StackedForecastData(
             outturn_vintages=False, default_k=default_k, first_forecast_horizon=first_forecast_horizon
         )
         self._compute_levels = compute_levels
-        self._extra_ids: Optional[list[str]] = None
 
         if outturns_data is not None:
             self.add_outturns(outturns_data, metric=metric)
@@ -347,7 +335,7 @@ class SimulationData:
     def forecast_required_columns(self) -> list[str]:
         """Return the columns required on each simulated forecast."""
         columns = [c for c in FORECAST_REQUIRED_COLUMNS if c != "vintage_date"]
-        return self.simulation_ids + columns + (self._extra_ids or [])
+        return self.simulation_ids + columns + self._data._extra_ids
 
     def _normalise_frame(self, df: pd.DataFrame, *, forecast: bool) -> pd.DataFrame:
         if not isinstance(df, pd.DataFrame):
@@ -397,9 +385,7 @@ class SimulationData:
         missing = forecasts["vintage_date"].isna()
         identity = ["variable", "frequency", "source", *extra_ids, "metric", "date"]
         targets = forecasts.loc[missing, identity]
-        if (forecasts.duplicated(identity, keep=False) & missing).any() or (
-            not panel._raw_forecasts.empty and not targets.merge(panel._raw_forecasts[identity], on=identity).empty
-        ):
+        if (forecasts.duplicated(identity, keep=False) & missing).any():
             raise ValueError("Supply vintage_date when the same model has multiple forecasts for a target date.")
 
         series = ["variable", "frequency"]
@@ -530,31 +516,28 @@ class SimulationData:
                 path = dict(zip(self._simulation_ids, counts.index[differs][0]))
                 raise ValueError(f"Mismatched {kind} schedule for {path}: the filter selects different observations.")
 
-    def _check_update(self, data: ForecastData) -> None:
-        self._check_draw_schedules(data, self._paths)
-        if self._has_filters:
-            original = copy.copy(data)
-            with _path_diagnostics(self._paths, data._raw_outturns, data._raw_forecasts):
-                original.clear_filter()
-            self._check_filtered_schedules(data, original, self._paths)
+    def _require_before_filtering(self) -> None:
+        if self._load_stage == "filtered":
+            raise ValueError(
+                "Cannot load data or add benchmarks after filtering. Create a new SimulationData instance."
+            )
 
     def add_outturns(self, df: pd.DataFrame, *, metric: Literal["levels", "pop", "yoy"] = "levels") -> None:
-        """Add unrevised simulation outturns, setting each vintage to its observation date."""
+        """Load all unrevised outturns in one batch, setting each vintage to its observation date."""
+        self._require_before_filtering()
+        if self._load_stage != "outturns":
+            raise ValueError("Simulation outturns can only be loaded once. Supply all draws and dates in one batch.")
         normalised = self._normalise_frame(df, forecast=False)
-        paths = self._paths.union(pd.MultiIndex.from_frame(normalised[self._simulation_ids]).unique(), sort=False)
+        paths = pd.MultiIndex.from_frame(normalised[self._simulation_ids]).unique()
         encoded = self._encode(normalised, paths)
-        # ForecastData updates replace tables. Stage them on a shallow copy until all checks pass.
         data = copy.copy(self._data)
-        with _path_diagnostics(paths, data._raw_outturns, encoded):
+        with _path_diagnostics(paths, encoded):
             encoded = self._validate_batch(encoded, forecast=False, metric=metric)
-            if encoded.empty:
-                return
-            _reject_conflicting_records(data._raw_outturns, encoded)
-            data.add_outturns(encoded, metric=metric)
-            if not self._data._raw_outturns.empty:
-                data.clear_filter()
+            if not encoded.empty:
+                data.add_outturns(encoded, metric=metric)
         self._check_draw_schedules(data, paths)
-        self._data, self._paths, self._has_filters = data, paths, False
+        self._data, self._paths = data, paths
+        self._load_stage = "forecasts"
 
     def add_forecasts(
         self,
@@ -566,14 +549,20 @@ class SimulationData:
         data_check: bool = True,
         first_forecast_horizon: Union[Optional[int], dict[str, int], object] = _UNSET,
     ) -> None:
-        """Add forecasts using the collection's transformation policy and identity schema.
+        """Load all supplied forecasts in one batch, before generating benchmarks or filtering.
 
         Omitted ``compute_levels`` inherits the constructor setting; explicit values
-        must match it. The first non-empty addition establishes the ordered,
-        normalised ``extra_ids``. Later additions inherit these IDs when omitted.
+        must match it. ``extra_ids`` identify model variants within the batch.
         For a unique future target, an omitted vintage defaults to the last stored
         outturn date for that draw, scenario, variable and frequency.
         """
+        self._require_before_filtering()
+        if self._load_stage == "outturns":
+            raise ValueError("Load simulation outturns before forecasts.")
+        if self._load_stage != "forecasts":
+            raise ValueError(
+                "Simulation forecasts can only be loaded once. Supply all models before adding benchmarks."
+            )
         if compute_levels is None:
             compute_levels = self._compute_levels
         elif compute_levels != self._compute_levels:
@@ -584,9 +573,7 @@ class SimulationData:
                 raise ValueError("Forecast extra_ids cannot contain simulation identifiers.")
             normalised, extra_ids = _fix_extra_columns(normalised, extra_ids)
         else:
-            extra_ids = list(self._extra_ids or [])
-        if self._extra_ids is not None and extra_ids != self._extra_ids:
-            raise ValueError("Forecast extra_ids must match the existing simulation forecast identity columns.")
+            extra_ids = []
         if len(extra_ids) != len(set(extra_ids)) or set(extra_ids) & (
             _RESERVED_SIMULATION_IDS | set(self._simulation_ids)
         ):
@@ -606,14 +593,13 @@ class SimulationData:
         data = copy.copy(self._data)
         with _path_diagnostics(self._paths, data._raw_outturns, encoded):
             encoded = self._validate_batch(encoded, forecast=True, metric=metric, extra_ids=extra_ids)
-            if encoded.empty:
-                return
-            if encoded["vintage_date"].isna().any():
-                self._fill_forecast_vintages(encoded, data, extra_ids)
-            _reject_conflicting_records(data._raw_forecasts, encoded)
-            data.add_forecasts(encoded, **forecast_options)
-        self._check_update(data)
-        self._data, self._extra_ids = data, extra_ids.copy()
+            if not encoded.empty:
+                if encoded["vintage_date"].isna().any():
+                    self._fill_forecast_vintages(encoded, data, extra_ids)
+                data.add_forecasts(encoded, **forecast_options)
+        self._check_draw_schedules(data, self._paths)
+        self._data = data
+        self._load_stage = "benchmarks"
 
     def _combined(self, attribute: str) -> pd.DataFrame:
         combined = self._decode(getattr(self._data, attribute), self._paths)
@@ -977,8 +963,9 @@ class SimulationData:
         frequencies: Optional[Union[str, list[str]]] = None,
         custom_filter: Optional[Callable[[pd.DataFrame], pd.DataFrame]] = None,
     ) -> None:
-        """Filter each path independently. Custom filters receive ordinary variable names and path IDs."""
+        """Filter each path independently and close loading. Custom filters receive variable names and path IDs."""
         if self._paths.empty:
+            self._load_stage = "filtered"
             return
 
         def filter_decoded(frame):
@@ -1008,16 +995,15 @@ class SimulationData:
             )
         self._check_filtered_schedules(data, self._data, self._paths)
         self._data = data
-        self._has_filters = True
+        self._load_stage = "filtered"
 
     def clear_filter(self) -> None:
-        """Rebuild the unfiltered simulation tables from the supplied data."""
+        """Restore all rows without reopening loading."""
         if not self._paths.empty:
             data = copy.copy(self._data)
             with _path_diagnostics(self._paths, data._raw_outturns, data._raw_forecasts):
                 data.clear_filter()
             self._data = data
-        self._has_filters = False
 
     def add_benchmarks(
         self,
@@ -1026,75 +1012,25 @@ class SimulationData:
         *args: Any,
         **kwargs: Any,
     ) -> None:
-        """Add benchmark forecasts for the requested variables, using each path's own history."""
+        """Generate benchmarks from each path's history before the first filter."""
+        self._require_before_filtering()
         if self._paths.empty:
-            return
+            raise ValueError("Load simulation outturns before generating benchmarks.")
         data = copy.copy(self._data)
         with _path_diagnostics(self._paths, data._raw_outturns):
             data.add_benchmarks(models, self._expand_variables(variables), *args, **kwargs)
-        self._check_update(data)
+        self._check_draw_schedules(data, self._paths)
         self._data = data
-        if data.id_columns is not None:
-            self._extra_ids = data._extra_ids
+        if not data._raw_forecasts.empty:
+            self._load_stage = "benchmarks"
 
     def create_pseudo_vintages(self, *args: Any, **kwargs: Any) -> None:
         """Simulated observations have one release and cannot be expanded into revisions."""
         raise ValueError("Cannot create pseudo-vintages for simulation outturns; each date has one realised value.")
 
     def merge(self, other: "SimulationData") -> None:
-        """Merge a collection with matching simulation IDs, settings and forecast identity columns."""
-        if not isinstance(other, SimulationData):
-            raise TypeError("Can only merge another SimulationData instance.")
-        if self._simulation_ids != other._simulation_ids:
-            raise ValueError("Cannot merge SimulationData instances with different simulation IDs.")
-        if self._compute_levels != other._compute_levels:
-            raise ValueError("Cannot merge SimulationData instances with different compute_levels settings.")
-        if self.default_k != other.default_k:
-            raise ValueError("Cannot merge SimulationData instances with different default_k settings.")
-        if self._extra_ids is not None and other._extra_ids is not None and self._extra_ids != other._extra_ids:
-            raise ValueError("Cannot merge SimulationData instances with different forecast extra_ids.")
-        if other._paths.empty:
-            return
-        paths = self._paths.union(other._paths, sort=False)
-        incoming = copy.copy(other._data)
-        for attr in ("_raw_outturns", "_raw_forecasts"):
-            frame = getattr(incoming, attr)
-            if not frame.empty:
-                setattr(incoming, attr, self._encode(other._decode(frame, other._paths), paths))
-        data = copy.copy(self._data)
-        with _path_diagnostics(paths, data._raw_outturns, incoming._raw_outturns, incoming._raw_forecasts):
-            _reject_conflicting_records(data._raw_outturns, incoming._raw_outturns)
-            _reject_conflicting_records(data._raw_forecasts, incoming._raw_forecasts)
-            data.merge(incoming, compute_levels=self._compute_levels)
-            data.clear_filter()
-        self._check_draw_schedules(data, paths)
-        # Only overlapping paths gain observations. Keep existing views of untouched paths.
-        original = copy.copy(data)
-        has_filters = False
-        for collection, other_paths in ((self, other._paths), (other, self._paths)):
-            if not collection._has_filters:
-                continue
-            untouched = collection._paths.difference(other_paths, sort=False)
-            if untouched.empty:
-                continue
-            has_filters = True
-            for attr in ("_outturns", "_forecasts", "_main_table"):
-                full = getattr(data, attr)
-                if full.empty:
-                    continue
-                visible = getattr(collection._data, attr)
-                _, codes = _split_variables(full["variable"])
-                frames = [full.loc[~codes.isin(paths.get_indexer(untouched))]]
-                if not visible.empty:
-                    _, codes = _split_variables(visible["variable"])
-                    selected = visible.loc[codes.isin(collection._paths.get_indexer(untouched))]
-                    frames.append(self._encode(collection._decode(selected, collection._paths), paths))
-                setattr(data, attr, pd.concat(frames, ignore_index=True))
-        if has_filters:
-            self._check_filtered_schedules(data, original, paths)
-        self._data, self._paths, self._has_filters = data, paths, has_filters
-        if other._extra_ids is not None:
-            self._extra_ids = other._extra_ids.copy()
+        """Simulations cannot be merged; combine the raw input tables before loading."""
+        raise ValueError("Cannot merge simulations. Combine the raw outturns and forecasts separately before loading.")
 
     def copy(self) -> "SimulationData":
         """Return an independent deep copy."""
