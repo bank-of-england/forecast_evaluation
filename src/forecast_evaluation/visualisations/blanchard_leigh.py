@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Union
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.visualisations.theme import create_themed_figure
 
 if TYPE_CHECKING:
@@ -29,6 +30,7 @@ def plot_blanchard_leigh_ratios(results: Union[pd.DataFrame, "TestResult"], retu
     # Extract DataFrame if TestResult object is passed
     if hasattr(results, "to_df"):
         results = results.to_df()
+    reject_simulation_input(results)
 
     # Filter out rows with missing data
     plot_df = results.dropna(subset=["ratio", "ratio_ci_lower", "ratio_ci_upper"]).copy()

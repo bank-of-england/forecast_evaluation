@@ -5,6 +5,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 
 
@@ -46,6 +47,7 @@ def rolling_analysis(
         - 'window_end': End vintage of the window
     """
 
+    reject_simulation_input(data)
     if window_size <= 0:
         raise ValueError("window_size must be at least one.\n")
 

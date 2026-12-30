@@ -7,6 +7,7 @@ from scipy import stats
 from statsmodels.tsa.stattools import acovf
 
 # internal imports
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import ensure_consistent_date_range, filter_k
 
@@ -160,6 +161,7 @@ def diebold_mariano_table(
         - 'rmse_ratio': Ratio of model RMSE to benchmark RMSE
         - 'benchmark_source': Benchmark model name
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if k is None:

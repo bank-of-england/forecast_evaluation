@@ -4,6 +4,8 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from forecast_evaluation._diagnostics import display_diagnostic
+
 _OUTTURN_KEY = ["variable", "frequency", "date", "vintage_date", "metric"]
 # Supplied pop/yoy values within this tolerance of the re-derived value are treated as equal.
 _DERIVED_RTOL = 1e-6
@@ -11,7 +13,11 @@ _DERIVED_ATOL = 1e-9
 
 
 def transform_series(
-    df: pd.DataFrame, transform: Literal["levels", "diff", "pop", "yoy"], frequency: Literal["Q", "M"]
+    df: pd.DataFrame,
+    transform: Literal["levels", "diff", "pop", "yoy"],
+    frequency: Literal["Q", "M"],
+    *,
+    by_vintage: bool,
 ) -> pd.DataFrame:
     """Transform a time series based on specified transformation type.
 
@@ -23,6 +29,9 @@ def transform_series(
         Type of transformation to apply ('levels', 'diff', 'pop', 'yoy').
     frequency : str
         Frequency of the data ('Q' for quarterly, 'M' for monthly).
+    by_vintage : bool
+        Set to False for an unrevised outturn series: consecutive observations
+        belong to the same series even when their release dates differ.
 
     Returns
     -------
@@ -32,7 +41,7 @@ def transform_series(
     """
 
     # Grouping columns
-    grouping_cols = ["variable", "vintage_date", "frequency"]
+    grouping_cols = ["variable", "vintage_date", "frequency"] if by_vintage else ["variable", "frequency"]
     if "unique_id" in df.columns:
         grouping_cols.append("unique_id")
 
@@ -57,16 +66,60 @@ def transform_series(
         df["value"] = df.groupby(grouping_cols, dropna=False)["value"].pct_change(periods=n_periods)
         df["metric"] = "yoy"
 
-    df = df[df["value"].notna()]
+    df = df[np.isfinite(df["value"])]
 
     return df
+
+
+def _history_positions(dates, releases, origins, first_targets, periods):
+    """Find the last eligible observations in a single date-sorted series for each origin."""
+    undated = np.isnat(releases)
+    if undated.all():
+        ends = dates.searchsorted(origins)
+    elif not undated.any() and (releases[:-1] <= releases[1:]).all():
+        ends = np.minimum(dates.searchsorted(first_targets), releases.searchsorted(origins, side="right"))
+    else:
+        # A late or undated release can leave holes in the window. Check one origin at a time.
+        windows = [
+            np.flatnonzero(((releases <= origin) & (dates < target)) | (undated & (dates < origin)))[-periods:]
+            for origin, target in zip(origins, first_targets)
+        ]
+        return np.repeat(np.arange(len(origins)), [len(window) for window in windows]), np.concatenate(windows)
+
+    positions = ends[:, None] - np.arange(periods, 0, -1)
+    origin_rows, offsets = np.nonzero(positions >= 0)
+    return origin_rows, positions[origin_rows, offsets]
+
+
+def _unrevised_history(forecasts: pd.DataFrame, levels: pd.DataFrame, periods: int) -> pd.DataFrame:
+    """Return at most `periods` known outturns per origin without joining every origin to its whole history."""
+    origins = forecasts.groupby(["variable", "vintage_date"], as_index=False).agg(first_target=("date", "min"))
+    levels = levels.sort_values("date", kind="stable")
+    series = levels.groupby("variable", sort=False).indices
+    dates, releases = levels["date"].to_numpy(), levels["vintage_date"].to_numpy()
+    vintages, targets = origins["vintage_date"].to_numpy(), origins["first_target"].to_numpy()
+    level_rows, origin_rows = [], []
+    for variable, group in origins.groupby("variable", sort=False).indices.items():
+        if variable not in series:
+            continue
+        observations = series[variable]
+        selected_origins, selected_levels = _history_positions(
+            dates[observations], releases[observations], vintages[group], targets[group], periods
+        )
+        level_rows.append(observations[selected_levels])
+        origin_rows.append(group[selected_origins])
+    if not level_rows:
+        return levels.iloc[:0]
+    return levels.iloc[np.concatenate(level_rows)].assign(vintage_date=vintages[np.concatenate(origin_rows)])
 
 
 def prepare_forecasts(
     forecasts: pd.DataFrame,
     outturns: pd.DataFrame,
     id_columns: list[str],
-    compute_levels: bool = True,
+    compute_levels: bool | pd.Series = True,
+    *,
+    outturn_vintages: bool,
 ) -> pd.DataFrame:
     """Prepare forecast data for evaluation by combining with outturns and applying transformations.
 
@@ -78,14 +131,18 @@ def prepare_forecasts(
         Validated DataFrame containing outturns data.
     id_columns : list of str
         List of columns that uniquely identify a forecast.
-    compute_levels : bool, optional
+    compute_levels : bool or pd.Series, optional
         Whether to automatically transform non-levels forecasts to levels if outturns data is available.
         When True, forecasts in 'pop' and 'yoy' metrics will be converted to levels
         using the available outturns data.
         Useful if you add 'pop' and want to analyse 'yoy' forecasts and vice versa.
         If the transformation fails for specific groups (e.g., due to insufficient
         historical data), those groups will be skipped with a warning message.
+        A boolean series selects the rows to convert when rebuilding mixed batches.
         Default is True.
+    outturn_vintages : bool
+        Whether outturns can be revised. For an unrevised series, use the history
+        available when each forecast was made.
     Returns
     -------
     pd.DataFrame
@@ -105,13 +162,15 @@ def prepare_forecasts(
         return df
 
     # Auto-transform non-levels forecasts to levels if requested
-    if compute_levels:
+    level_inputs = forecasts.loc[forecasts["metric"].eq("levels") | compute_levels]
+    if level_inputs["metric"].ne("levels").any():
         non_levels_forecasts = forecasts[forecasts["metric"] != "levels"].copy()
 
         # Add levels forecasts
         updated_level_forecasts = transform_forecast_to_levels(
             outturns,
-            forecasts,
+            level_inputs,
+            outturn_vintages=outturn_vintages,
         )
 
         # add back non-levels forecasts
@@ -133,60 +192,39 @@ def prepare_forecasts(
     levels_forecasts = levels_forecasts.drop(columns=id_columns)
 
     frequencies = levels_forecasts["frequency"].unique()
-    forecast_id_list = levels_forecasts["unique_id"].unique()
 
     forecasts_all = []
 
     for frequency in frequencies:
         forecasts_freq = levels_forecasts[levels_forecasts["frequency"] == frequency].copy()
-        outturns_freq = outturns[outturns["frequency"] == frequency].copy()
+        levels = outturns[(outturns["frequency"] == frequency) & (outturns["metric"] == "levels")]
 
         # YoY/MoM transforms require prepending enough outturn history so that
         # pct_change(n_periods) has a valid base at the earliest forecast target.
         n_periods = {"Q": 4, "M": 12}[frequency]
-        min_distance = forecasts_freq["target_minus_vintage"].min() - (n_periods + 1)
-        outturns_filtered = outturns_freq[
-            outturns_freq["target_minus_vintage"].isna() | (outturns_freq["target_minus_vintage"] >= min_distance)
-        ].copy()
-        outturns_filtered = outturns_filtered[outturns_filtered["metric"] == "levels"]
-        # Mark outturn rows so they can be stripped out after transformations.
-        outturns_filtered["_helper_outturn"] = True
+        revised = outturn_vintages and levels["vintage_date"].notna().any()
+        if revised:
+            min_distance = forecasts_freq["target_minus_vintage"].min() - (n_periods + 1)
+            levels = levels[levels["target_minus_vintage"].isna() | (levels["target_minus_vintage"] >= min_distance)]
 
-        # When outturns have NaT vintage_dates (outturn_vintages=False),
-        # create synthetic vintage copies for each forecast vintage_date
-        # so that transform_series can group outturns and forecasts together.
-        if not outturns_filtered.empty and outturns_filtered["vintage_date"].isna().all():
-            forecast_vintage_dates = forecasts_freq["vintage_date"].dropna().unique()
-            synthetic_frames = []
-            for v_date in forecast_vintage_dates:
-                outturn_copy = outturns_filtered[outturns_filtered["date"] < v_date].copy()
-                # Keep the last n_periods+1 observations per variable for YoY computation
-                outturn_copy = outturn_copy.sort_values("date").groupby("variable").tail(n_periods + 1)
-                outturn_copy["vintage_date"] = v_date
-                synthetic_frames.append(outturn_copy)
-            if synthetic_frames:
-                outturns_filtered = pd.concat(synthetic_frames, ignore_index=True)
-                from forecast_evaluation.data.utils import compute_target_minus_vintage
-
-                outturns_filtered = compute_target_minus_vintage(outturns_filtered)
-
-        # We need to loop through each id and concat to the outturns
         forecast_dfs = []
-        for f_id in forecast_id_list:
-            outturns_id = outturns_filtered.copy()
-            outturns_id["unique_id"] = f_id
-            forecast_id = forecasts_freq[forecasts_freq["unique_id"] == f_id]
-            # forecast_id rows do not have _helper_outturn; it becomes NaN after concat
+        for f_id, forecast_id in forecasts_freq.groupby("unique_id", sort=False):
+            history = levels if revised else _unrevised_history(forecast_id, levels, n_periods + 1)
+            outturns_id = history.assign(unique_id=f_id, _helper_outturn=True)
             forecast_dfs.append(pd.concat([outturns_id, forecast_id], ignore_index=True))
 
         # We compute all transformations now (levels, pop (period-on-period), yoy (year-on-year)
         forecasts_with_outturns = pd.concat(forecast_dfs, ignore_index=True)
 
         # pop Change
-        forecast_pop_change = transform_series(forecasts_with_outturns, transform="pop", frequency=frequency)
+        forecast_pop_change = transform_series(
+            forecasts_with_outturns, transform="pop", frequency=frequency, by_vintage=True
+        )
 
         # YoY Change
-        forecast_yoy_change = transform_series(forecasts_with_outturns, transform="yoy", frequency=frequency)
+        forecast_yoy_change = transform_series(
+            forecasts_with_outturns, transform="yoy", frequency=frequency, by_vintage=True
+        )
 
         # Append them all
         forecasts_freq = pd.concat(
@@ -273,7 +311,7 @@ def drop_superseded_outturns(derived: pd.DataFrame, supplied: pd.DataFrame) -> p
     return derived[~matched]
 
 
-def prepare_outturns(outturns: pd.DataFrame) -> pd.DataFrame:
+def prepare_outturns(outturns: pd.DataFrame, *, outturn_vintages: bool) -> pd.DataFrame:
     """Prepare outturn data by applying transformations across different frequencies.
 
     ``pop`` and ``yoy`` rows are derived from the ``levels`` rows. Rows of those metrics that are
@@ -288,12 +326,17 @@ def prepare_outturns(outturns: pd.DataFrame) -> pd.DataFrame:
     ----------
     outturns : pd.DataFrame
         Validated DataFrame containing outturn data.
+    outturn_vintages : bool
+        Whether to calculate growth separately for each release vintage.
 
     Returns
     -------
     pd.DataFrame
         Prepared outturn data with levels, period-on-period, and year-on-year transformations.
     """
+
+    if outturns.empty:
+        return outturns.copy()
 
     # Split outturns by metric type
     levels_outturns = outturns[outturns["metric"] == "levels"].copy()
@@ -310,8 +353,8 @@ def prepare_outturns(outturns: pd.DataFrame) -> pd.DataFrame:
         df = levels_outturns[levels_outturns["frequency"] == frequency].copy()
 
         # Transform outturns data
-        outturns_pop_change = transform_series(df, transform="pop", frequency=frequency)
-        outturns_yoy_change = transform_series(df, transform="yoy", frequency=frequency)
+        outturns_pop_change = transform_series(df, transform="pop", frequency=frequency, by_vintage=outturn_vintages)
+        outturns_yoy_change = transform_series(df, transform="yoy", frequency=frequency, by_vintage=outturn_vintages)
 
         # Combine transformed outturns — use `df` (this frequency's slice), not
         # `levels_outturns` (all frequencies), otherwise level rows are duplicated
@@ -335,6 +378,8 @@ def prepare_outturns(outturns: pd.DataFrame) -> pd.DataFrame:
 def transform_forecast_to_levels(
     outturns: pd.DataFrame,
     forecasts: pd.DataFrame,
+    *,
+    outturn_vintages: bool,
 ) -> pd.DataFrame:
     """Transform forecast back to levels.
 
@@ -344,6 +389,9 @@ def transform_forecast_to_levels(
         Validated DataFrame containing outturn data.
     forecasts : pd.DataFrame
         Validated DataFrame containing forecast data.
+    outturn_vintages : bool
+        Whether each release is a separate snapshot. Otherwise, use all
+        observations released by the forecast vintage and estimation cut-off.
     Returns
     -------
     pd.DataFrame
@@ -396,10 +444,14 @@ def transform_forecast_to_levels(
                 vintage_date
             ]
 
+            released = outturns["vintage_date"] == vintage_date
+            if not outturn_vintages:
+                released = outturns["vintage_date"].isna() | (outturns["vintage_date"] <= vintage_date)
             outturns_subset = (
                 outturns[
                     (outturns["variable"] == variable)
-                    & (outturns["vintage_date"] == vintage_date)
+                    & (outturns["frequency"] == key_dict["frequency"])
+                    & released
                     & (outturns["metric"] == "levels")
                     & (outturns["date"] <= last_observation_date)
                 ]
@@ -475,7 +527,7 @@ def transform_forecast_to_levels(
             existing_level_groups.add(lookup_key)
 
         except Exception as e:
-            print(f"Skipping group {keys} due to error: {e}")
+            print(display_diagnostic(f"Skipping group {keys} due to error: {e}"))
 
     if transformed_forecasts:
         transformed_forecasts_df = pd.concat(transformed_forecasts, ignore_index=True)

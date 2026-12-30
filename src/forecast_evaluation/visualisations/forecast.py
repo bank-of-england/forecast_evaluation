@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.data.utils import compute_target_minus_vintage
 from forecast_evaluation.utils import clean_unique_id
 from forecast_evaluation.visualisations.theme import create_themed_figure
@@ -49,6 +50,7 @@ def plot_vintage(
         If return_plot is True, returns a tuple (fig, ax) of the matplotlib figure and axis objects.
         Otherwise, returns None.
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if frequency is not None:
@@ -230,6 +232,7 @@ def plot_nowcasts(
     fig, ax : tuple or None
         If return_plot is True, returns (fig, ax). Otherwise None.
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
     if data._forecasts is None or data._forecasts.empty:
         raise ValueError("ForecastData forecasts are not available.")

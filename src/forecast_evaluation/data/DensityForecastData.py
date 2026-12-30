@@ -628,7 +628,7 @@ class DensityForecastData(ForecastData):
             Default is True.
         """
 
-        with _atomic_state(self, *self._forecast_state, "_raw_outturns", "_outturns"):
+        with _atomic_state(self, *self._forecast_state, "_raw_outturns", "_outturns", "_outturns_by_vintage"):
             super().merge(other, compute_levels=compute_levels)
 
             if isinstance(other, DensityForecastData) and not other._density_df.empty:

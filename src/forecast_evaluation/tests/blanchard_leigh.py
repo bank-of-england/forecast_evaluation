@@ -9,6 +9,7 @@ from scipy.stats import norm
 from statsmodels.tools import add_constant
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import filter_k, flatten_col_name
 
@@ -226,6 +227,7 @@ def blanchard_leigh_horizon_analysis(
     """
 
     # Validating inputs:
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if k is None:

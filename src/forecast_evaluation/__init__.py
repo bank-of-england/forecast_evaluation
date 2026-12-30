@@ -16,7 +16,10 @@ from .data import (
     create_sample_nowcast_forecasts,
     create_sample_nowcast_outturns,
     create_sample_outturns,
+    create_sample_simulation_forecasts,
+    create_sample_simulation_outturns,
 )
+from .data.SimulationData import SimulationData, SimulationResult
 from .data.utils import filter_fer_variables
 from .density import ForecastDistributions, add_density_from_oos_errors
 from .tests import (
@@ -84,6 +87,8 @@ __all__ = [
     "add_ar_p_forecasts",
     # Data classes
     "ForecastData",
+    "SimulationData",
+    "SimulationResult",
     "NowcastData",
     "DensityForecastData",
     "ForecastDistributions",
@@ -93,6 +98,8 @@ __all__ = [
     "create_sample_nowcast_forecasts",
     "create_sample_nowcast_outturns",
     "create_sample_outturns",
+    "create_sample_simulation_forecasts",
+    "create_sample_simulation_outturns",
     # Test/analysis functions
     "bias_analysis",
     "blanchard_leigh_horizon_analysis",

@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import ensure_consistent_date_range, filter_k
 
@@ -57,6 +58,7 @@ def compute_accuracy_statistics(
         - 'start_date' : datetime - Earliest forecast vintage date in the group
         - 'end_date' : datetime - Latest forecast vintage date in the group
     """
+    reject_simulation_input(data, "Use sim.accuracy() or sim.evaluate_accuracy().")
     data._require_point_forecasts()
 
     if k is None:
@@ -188,7 +190,9 @@ def compare_to_benchmark(
 
         - '{statistic}_to_benchmark' : float - Ratio of model's statistic to benchmark model's statistic
     """
-    # Validate benchmark_model parameter
+    reject_simulation_input(df, "Use sim.accuracy(benchmark_model=...) to pair models within each draw.")
+    if isinstance(df, pd.DataFrame) and "simulation_ids" in df.attrs and df.attrs.get("across"):
+        raise ValueError("Compare models before aggregating simulation paths. Use sim.accuracy(benchmark_model=...).")
     if benchmark_model not in df["unique_id"].unique():
         raise ValueError(f"Benchmark model '{benchmark_model}' not found in the accuracy DataFrame sources.")
 

@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import ensure_consistent_date_range, filter_k
 
@@ -56,6 +57,7 @@ def forecast_errors_correlation_analysis(
         - 'start_date'     : earliest paired observation date
         - 'end_date'       : latest paired observation date
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if data._main_table is None or data._main_table.empty:

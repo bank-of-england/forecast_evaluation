@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.lines import Line2D
 
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.utils import clean_unique_id
 from forecast_evaluation.visualisations.theme import create_themed_figure, set_integer_xaxis
 
@@ -48,6 +49,7 @@ def plot_bias_by_horizon(
     # Extract DataFrame if TestResult object is passed
     if hasattr(df, "to_df"):
         df = df.to_df()
+    reject_simulation_input(df)
 
     if frequency is not None:
         warnings.warn(
@@ -159,6 +161,7 @@ def plot_rolling_bias(
         If return_plot is True, returns the figure and axes objects. Otherwise, displays the plot and returns None.
     """
     # Ensure window_end is datetime
+    reject_simulation_input(df)
     df = df.copy()
     df["window_end"] = pd.to_datetime(df["window_end"])
 

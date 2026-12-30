@@ -7,6 +7,7 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.utils import clean_unique_id, filter_k
 from forecast_evaluation.visualisations.theme import create_themed_figure
 
@@ -63,6 +64,7 @@ def plot_hedgehog(
         Otherwise, returns None.
     """
     # Validate inputs
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if frequency is not None:

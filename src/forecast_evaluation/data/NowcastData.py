@@ -349,7 +349,7 @@ class NowcastData(ForecastData):
             expanded = compute_target_minus_vintage(expanded)
             expanded["_aligned"] = True
             self._raw_outturns = pd.concat([self._raw_outturns, expanded], ignore_index=True)
-        self._outturns = prepare_outturns(self._raw_outturns)
+        self._outturns = prepare_outturns(self._raw_outturns, outturn_vintages=self.outturn_vintages)
 
     def _add_days_to_publication(self):
         """Add days_to_publication column to the main table.

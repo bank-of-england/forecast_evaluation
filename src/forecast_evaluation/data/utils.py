@@ -275,8 +275,8 @@ def infer_last_observation_dates(
     The earliest available forecast horizon across all forecast identities for
     each vintage determines the cutoff. A horizon of ``h`` means that the
     final observation used for estimation is ``h + 1`` periods before the
-    forecast target. If forecasts are unavailable, the latest outturn date
-    available in each vintage provides the cutoff instead.
+    forecast target. If this variable and frequency have no forecasts, the
+    latest outturn date available in each vintage provides the cutoff instead.
     """
     if forecasts is not None and not forecasts.empty:
         relevant = forecasts[(forecasts["variable"] == variable) & (forecasts["frequency"] == frequency)].copy()
@@ -293,7 +293,7 @@ def infer_last_observation_dates(
 
             return earliest_horizon_rows.groupby("vintage_date")["last_observation_date"].min()
 
-    if (forecasts is None or forecasts.empty) and fallback_outturns is not None and not fallback_outturns.empty:
+    if fallback_outturns is not None and not fallback_outturns.empty:
         relevant = fallback_outturns[
             (fallback_outturns["variable"] == variable)
             & (fallback_outturns["frequency"] == frequency)
@@ -304,7 +304,7 @@ def infer_last_observation_dates(
 
     raise ValueError(
         "Cannot infer last observation dates without supplied forecasts for "
-        f"variable '{variable}' and frequency '{frequency}'."
+        f"variable '{variable}' and frequency '{frequency}'. Add forecasts with vintage dates first."
     )
 
 

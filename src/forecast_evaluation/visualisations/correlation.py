@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.gridspec import GridSpec
 
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.utils import clean_unique_id
 from forecast_evaluation.visualisations.theme import create_themed_figure
 
@@ -58,6 +59,7 @@ def plot_correlation_heatmap(
     """
     if hasattr(df, "to_df"):
         df = df.to_df()
+    reject_simulation_input(df)
 
     df = df.copy()
 
@@ -174,6 +176,7 @@ def plot_rolling_correlation(
     """
     if hasattr(df, "to_df"):
         df = df.to_df()
+    reject_simulation_input(df)
 
     df = df.copy()
     df["window_end"] = pd.to_datetime(df["window_end"])

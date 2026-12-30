@@ -8,6 +8,7 @@ from statsmodels.regression.linear_model import OLS
 from statsmodels.tools import add_constant
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.tests.results import TestResult
 from forecast_evaluation.utils import filter_k
 
@@ -202,6 +203,7 @@ def strong_efficiency_analysis(
         TestResult object containing a DataFrame with results for each horizon
         and metadata about the test parameters.
     """
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if k is None:

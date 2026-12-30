@@ -2,6 +2,7 @@ import warnings
 
 import matplotlib.pyplot as plt
 
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.visualisations.theme import create_themed_figure
 
 
@@ -30,6 +31,7 @@ def plot_average_revision_by_period(data, source, variable, metric, frequency=No
         If return_plot is True, returns the figure and axes objects. Otherwise, displays the plot and returns None.
     """
     # Prepare revisions data
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     forecasts = data._forecasts.copy()

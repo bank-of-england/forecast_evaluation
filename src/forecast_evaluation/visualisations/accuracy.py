@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Literal, Optional, Union
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.utils import clean_unique_id
 from forecast_evaluation.visualisations.theme import create_themed_figure, set_integer_xaxis
 
@@ -60,6 +61,7 @@ def plot_accuracy(
     # Extract DataFrame if TestResult object is passed
     if hasattr(df, "to_df"):
         df = df.to_df()
+    reject_simulation_input(df)
 
     if frequency is not None:
         warnings.warn(
@@ -262,6 +264,7 @@ def plot_rolling_relative_accuracy(df: pd.DataFrame, variable: str, horizons: li
     """
     from matplotlib.lines import Line2D
 
+    reject_simulation_input(df)
     # Ensure window_end is datetime
     df = df.copy()
     df = clean_unique_id(df)

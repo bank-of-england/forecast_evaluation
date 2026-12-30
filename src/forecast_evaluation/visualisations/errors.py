@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.utils import clean_unique_id, filter_k
 from forecast_evaluation.visualisations.theme import create_themed_figure
 
@@ -64,6 +65,7 @@ def plot_errors_across_time(
         If return_plot is True, returns (fig, ax). Otherwise, returns None.
     """
 
+    reject_simulation_input(data)
     data._require_point_forecasts()
 
     if sources is None:

@@ -1,6 +1,7 @@
 import pandas as pd
 
 from forecast_evaluation.data import ForecastData
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 
 
 def create_outturn_revisions(data: ForecastData) -> pd.DataFrame:
@@ -22,6 +23,7 @@ def create_outturn_revisions(data: ForecastData) -> pd.DataFrame:
     pd.DataFrame
         DataFrame containing outturn revisions.
     """
+    reject_simulation_input(data, "Simulated outturns have no revisions.")
     if not data.outturn_vintages:
         raise ValueError(
             "Outturn revisions require outturn vintages. Set outturn_vintages=True when creating ForecastData."

@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 import numpy as np
 import pandas as pd
 
@@ -335,3 +337,90 @@ def create_sample_density_forecasts() -> pd.DataFrame:
     result = result.sort_values(["date", "quantile"]).reset_index(drop=True)
 
     return result
+
+
+def create_sample_simulation_outturns(
+    draws: int = 10,
+    scenarios: Sequence[str] = ("baseline", "shock"),
+    periods: int = 20,
+    seed: int = 42,
+) -> pd.DataFrame:
+    """Create seeded simulated outturns for ``SimulationData`` examples.
+
+    Return one realised path per draw and scenario for the quarterly index ``y``,
+    with ``periods`` quarter-end dates from 2018-03-31. Each path is a random walk
+    with a drift of 0.5 index points per quarter and standard normal innovations.
+    Scenarios share each draw's innovations, so they can be compared draw by draw;
+    each scenario after the first is shifted up by a further 10 index points.
+    There is no ``vintage_date`` column because simulated outturns are never revised.
+    A local ``default_rng(seed)`` makes calls repeatable without changing NumPy's
+    global random state.
+
+    Examples
+    --------
+    >>> outturns = create_sample_simulation_outturns(draws=3, periods=8)
+    >>> len(outturns)  # 3 draws x 2 scenarios x 8 quarters
+    48
+    """
+    rng = np.random.default_rng(seed)
+    dates = pd.date_range("2018-03-31", periods=periods, freq="QE")
+    rows = []
+    for draw in range(draws):
+        base_path = 100 + np.cumsum(0.5 + rng.normal(0, 1, periods))
+        for scenario_index, scenario in enumerate(scenarios):
+            path = base_path + scenario_index * 10
+            rows.extend(
+                {
+                    "draw": draw,
+                    "scenario": scenario,
+                    "date": date,
+                    "variable": "y",
+                    "frequency": "Q",
+                    "metric": "levels",
+                    "value": value,
+                }
+                for date, value in zip(dates, path)
+            )
+    return pd.DataFrame(rows)
+
+
+def create_sample_simulation_forecasts(
+    draws: int = 10,
+    scenarios: Sequence[str] = ("baseline", "shock"),
+    periods: int = 20,
+    seed: int = 42,
+) -> pd.DataFrame:
+    """Create forecasts for :func:`create_sample_simulation_outturns` called with the same arguments.
+
+    Source ``drift_model`` knows the true drift: it adds 0.5 index points per quarter
+    ahead to the last outturn. Its errors are the unforecastable innovations, so it is
+    unbiased and should beat a random-walk benchmark. Each quarter from the fifth onwards
+    is a forecast origin for the next four quarters (``forecast_horizon`` 0 to 3).
+    The ``vintage_date`` is the origin's own date, the last outturn the forecast uses.
+    Targets after the last simulated quarter have no outturn.
+
+    Examples
+    --------
+    >>> import forecast_evaluation as fe
+    >>> sim = fe.SimulationData(
+    ...     outturns_data=fe.create_sample_simulation_outturns(),
+    ...     forecasts_data=fe.create_sample_simulation_forecasts(),
+    ... )
+    >>> sim.add_benchmarks(models="random_walk", forecast_periods=4)
+    >>> comparison = sim.accuracy(benchmark_model="baseline random walk model")
+    """
+    outturns = create_sample_simulation_outturns(draws=draws, scenarios=scenarios, periods=periods, seed=seed)
+    origins = outturns[outturns["date"] >= outturns["date"].min() + pd.offsets.QuarterEnd(4)]
+    return pd.concat(
+        [
+            origins.assign(
+                source="drift_model",
+                vintage_date=origins["date"],
+                date=origins["date"] + pd.offsets.QuarterEnd(horizon + 1),
+                forecast_horizon=horizon,
+                value=origins["value"] + 0.5 * (horizon + 1),
+            )
+            for horizon in range(4)
+        ],
+        ignore_index=True,
+    )

@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from forecast_evaluation.data.SimulationData import reject_simulation_input
 from forecast_evaluation.utils import clean_unique_id
 from forecast_evaluation.visualisations.theme import THEME
 
@@ -135,6 +136,7 @@ def plot_radar(
     """
     from forecast_evaluation.data import ForecastData as _ForecastData
 
+    reject_simulation_input(df)
     is_nowcast_data = isinstance(df, _ForecastData) and df.uses_intra_period_vintages
     if is_nowcast_data:
         if mode == "tests":
