@@ -110,6 +110,22 @@ def test_benchmarks_use_selected_variables_and_each_paths_history(inputs):
         _compare(_path(sim.forecasts, draw, scenario), ordinary.forecasts)
 
 
+def test_appending_individual_targets_matches_bulk_growth_and_accuracy():
+    options = dict(draws=2, scenarios=("base",), periods=10)
+    outturns = fe.create_sample_simulation_outturns(**options)
+    forecasts = fe.create_sample_simulation_forecasts(**options)
+    forecasts = forecasts.loc[forecasts.vintage_date.eq(forecasts.vintage_date.min())].assign(variant="small")
+    bulk = fe.SimulationData(outturns, forecasts, extra_ids=["variant"], data_check=False)
+    incremental = fe.SimulationData(outturns)
+    for i in reversed(range(len(forecasts))):
+        incremental.add_forecasts(
+            forecasts.iloc[[i]], extra_ids=["variant"] if incremental.id_columns is None else None, data_check=False
+        )
+    for attr in ("forecasts", "df"):
+        _compare(getattr(incremental, attr), getattr(bulk, attr))
+    _compare(incremental.accuracy().summary, bulk.accuracy().summary)
+
+
 def test_source_components_match_independently_for_each_path():
     options = dict(draws=1, periods=12)
     outturns = fe.create_sample_simulation_outturns(**options)

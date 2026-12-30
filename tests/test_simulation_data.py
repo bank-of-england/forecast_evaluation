@@ -115,7 +115,7 @@ def test_missing_scenario_label_rejected(outturns, label):
         ("forecast", "vintage_date"),
     ],
 )
-def test_supplied_schedules_must_match_within_scenario(outturns, forecasts, kind, change):
+def test_outturn_schedules_checked_on_load_and_forecast_schedules_on_evaluation(outturns, forecasts, kind, change):
     outturns = pd.concat([outturns, outturns.assign(date="2020-09-30")], ignore_index=True)
     forecasts = pd.concat([forecasts, forecasts.assign(date="2020-09-30")], ignore_index=True).assign(model_label="s")
     frame = forecasts if kind == "forecast" else outturns
@@ -128,12 +128,17 @@ def test_supplied_schedules_must_match_within_scenario(outturns, forecasts, kind
             "forecast_horizon": 2,
             "vintage_date": "2020-01-31",
         }[change]
+    if kind == "forecast":
+        sim = fe.SimulationData(outturns, forecasts, extra_ids=["model_label"], data_check=False)
     with pytest.raises(ValueError, match=rf"{kind} schedule.*draw.*2.*shock@7.*found .*expected .*Missing key"):
-        fe.SimulationData(outturns, forecasts, extra_ids=["model_label"], data_check=False)
+        if kind == "outturn":
+            fe.SimulationData(outturns)
+        else:
+            sim.accuracy()
 
 
 @pytest.mark.parametrize("constructor", [True, False])
-def test_each_input_can_only_be_loaded_once(outturns, forecasts, constructor):
+def test_outturns_loaded_once_but_runner_can_append_forecasts(outturns, forecasts, constructor):
     if constructor:
         sim = fe.SimulationData(outturns, forecasts, data_check=False)
     else:
@@ -142,13 +147,39 @@ def test_each_input_can_only_be_loaded_once(outturns, forecasts, constructor):
             sim.add_forecasts(forecasts)
         sim.add_outturns(outturns)
         sim.add_forecasts(forecasts, data_check=False)
-    before = sim.copy()
+    before = sim.accuracy(source="model").summary
     with pytest.raises(ValueError, match="outturns can only be loaded once"):
         sim.add_outturns(outturns.assign(date="2020-09-30"))
-    with pytest.raises(ValueError, match="forecasts can only be loaded once"):
-        sim.add_forecasts(forecasts.assign(source="second"))
-    for attr in ("outturns", "forecasts", "df"):
-        pd.testing.assert_frame_equal(getattr(sim, attr), getattr(before, attr))
+    predictions = forecasts.assign(source="runner", value=outturns.value)
+    sim.add_forecasts(predictions.iloc[:1])
+    pd.testing.assert_frame_equal(sim.accuracy(source="model").summary, before)
+    with pytest.raises(ValueError, match="Mismatched forecast schedule"):
+        sim.accuracy(source="runner")
+    sim.add_forecasts(predictions)  # Includes an identical retry and three new paths.
+    assert len(sim.forecasts.query("source == 'runner'")) == len(predictions)
+    assert sim.accuracy(source="runner").summary.rmse.eq(0).all()
+
+
+@pytest.mark.filterwarnings("error")
+def test_identical_forecast_retry_is_silent_but_negative_horizons_still_warn(sim, forecasts):
+    before = sim.df
+    sim.add_forecasts(forecasts, data_check=False)
+    pd.testing.assert_frame_equal(sim.df, before)
+
+    with pytest.warns(UserWarning, match="No forecasts available after filtering/validation"):
+        sim.add_forecasts(forecasts.assign(forecast_horizon=-1), data_check=False)
+
+
+def test_conflicting_append_rejects_the_whole_batch_even_for_hidden_paths(sim, forecasts):
+    sim.filter(custom_filter=lambda frame: frame.query("draw == 1"))
+    hidden = forecasts.loc[forecasts.draw.eq(2)].assign(date="2020-05-01")
+    before = sim.df
+    with pytest.raises(ValueError, match="Duplicate forecast records with different values"):
+        sim.add_forecasts(pd.concat([hidden.assign(source="new"), hidden.assign(value=hidden.value + 0.000001)]))
+    pd.testing.assert_frame_equal(sim.df, before)
+    sim.clear_filter()
+    assert set(sim.forecasts.source) == {"model"}
+    assert len(sim.forecasts) == len(forecasts)
 
 
 @pytest.mark.parametrize("kind", ["forecast", "outturn"])
@@ -219,8 +250,12 @@ def test_outturn_only_and_empty_simulations_can_be_reset(outturns):
         sim.clear_filter()
         pd.testing.assert_frame_equal(sim.outturns, before)
         assert sim.df.empty and sim.evaluate_accuracy().empty
-        with pytest.raises(ValueError, match="after filtering"):
+        if before.empty:
             sim.add_outturns(outturns)
+            assert not sim.outturns.empty
+        else:
+            with pytest.raises(ValueError, match="outturns can only be loaded once"):
+                sim.add_outturns(outturns)
 
 
 def test_custom_filter_keeps_the_latest_date_of_each_path(outturns, forecasts):
@@ -269,17 +304,31 @@ def test_filter_accepts_undefined_growth_but_rejects_invented_rows(outturns, for
 
 
 @pytest.mark.parametrize("reset", [False, True])
-def test_filtering_before_first_forecast_load_permanently_closes_loading(outturns, forecasts, reset):
+def test_filtering_preserves_the_view_across_forecast_and_benchmark_appends(outturns, forecasts, reset):
     sim = fe.SimulationData(outturns)
     sim.filter(custom_filter=lambda frame: frame.query("scenario == 'base'"))
+    sim.filter(metrics=["levels"])
     if reset:
         sim.clear_filter()
-    with pytest.raises(ValueError, match="after filtering"):
-        sim.add_forecasts(forecasts)
-    with pytest.raises(ValueError, match="after filtering"):
-        sim.add_benchmarks("random_walk")
-    assert set(sim.outturns.scenario) == ({"base", "shock@7"} if reset else {"base"})
-    assert sim.forecasts.empty
+    sim.add_forecasts(forecasts.assign(vintage_date="2020-06-30", date="2020-09-30"))
+    sim.add_benchmarks("random_walk", forecast_periods=1)
+    expected = {"base", "shock@7"} if reset else {"base"}
+    assert set(sim.outturns.scenario) == set(sim.forecasts.scenario) == expected
+    assert set(sim.forecasts.source) == {"model", "baseline random walk model"}
+    sim.clear_filter()
+    assert set(sim.forecasts.scenario) == {"base", "shock@7"}
+
+
+def test_latest_date_filter_allows_partial_appends_until_evaluation(outturns, forecasts):
+    sim = fe.SimulationData(outturns, forecasts, data_check=False)
+    sim.filter(custom_filter=lambda frame: frame.loc[frame.date.eq(frame.date.max())])
+    later = forecasts.assign(date="2020-09-30", forecast_horizon=1)
+    sim.add_forecasts(later.loc[later.draw.eq(1)])
+    with pytest.raises(ValueError, match="Mismatched forecast schedule"):
+        sim.evaluate_accuracy()
+    sim.add_forecasts(later.loc[later.draw.eq(2)])
+    assert set(sim.forecasts.date) == {pd.Timestamp("2020-09-30")}
+    sim.evaluate_accuracy()
 
 
 @pytest.mark.parametrize(

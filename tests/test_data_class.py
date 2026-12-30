@@ -749,6 +749,12 @@ def test_merge_empty_with_populated(sample_outturns, sample_forecasts):
     assert len(merged.outturns) == len(fd2.outturns)
 
 
+def test_duplicate_only_forecast_batch_warns_no_forecasts_remain(sample_outturns, sample_forecasts):
+    data = ForecastData(sample_outturns, sample_forecasts, data_check=False)
+    with pytest.warns(UserWarning, match="No forecasts available after filtering/validation"):
+        data.add_forecasts(sample_forecasts, data_check=False)
+
+
 def test_merge_with_duplicate_forecasts(sample_outturns, sample_forecasts):
     """Test that merge handles duplicate forecasts correctly (removes duplicates)."""
     fd1 = ForecastData(outturns_data=sample_outturns, forecasts_data=sample_forecasts)
